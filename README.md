@@ -4,8 +4,10 @@
 
 ## 설치
 
-1. GitHub의 Actions 탭에서 가장 최근에 성공한 build를 열고 `SID-Backup-windows`를 내려받습니다.
-2. 압축을 풀고 `SID Backup.exe`를 실행합니다. `ffmpeg.exe`는 같은 폴더에 있어야 합니다.
+1. `SID-Backup-Setup-버전.exe`를 실행합니다. 관리자 권한은 필요 없습니다.
+2. 바탕화면의 SID Backup을 실행합니다.
+
+설치 파일은 GitHub의 Actions 탭에서 가장 최근에 성공한 build의 `SID-Backup-Setup`에 있습니다. 설치하지 않고 쓰려면 `SID-Backup-windows`를 받아 압축을 풉니다. 프로그램을 제거해도 백업 파일과 기록은 남습니다.
 
 ## 사용 순서
 

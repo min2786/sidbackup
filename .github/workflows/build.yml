@@ -42,6 +42,42 @@ jobs:
           if (-not $s.version -or -not $s.ffmpeg) { throw "상태 이상" }
           "버전 $($s.version)"
           Stop-Process -Id $p.Id
+      - name: 설치 파일 만들기
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Host }
+          $ver = [regex]::Match((Get-Content server.go -Raw), 'version\s*=\s*"([\d.]+)"').Groups[1].Value
+          if (-not $ver) { throw "버전을 찾지 못함" }
+          & $iscc /Qp "/DVer=$ver" setup\setup.iss
+          if ($LASTEXITCODE) { throw "설치 파일 실패" }
+      - name: 설치하고 지워 보기
+        shell: pwsh
+        run: |
+          $env:SIDBACKUP_NOWINDOW = "1"; $env:SIDBACKUP_HOME = "$env:RUNNER_TEMP\sid2"
+          $setup = (Get-Item dist-setup\*.exe).FullName; $app = "$env:LOCALAPPDATA\Programs\SID Backup"
+          $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          function Install { $p = Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait -PassThru; if ($p.ExitCode) { throw "설치 실패 $($p.ExitCode)" } }
+          Install
+          foreach ($f in "SID Backup.exe","ffmpeg.exe","sid.ico") { if (-not (Test-Path "$app\$f")) { throw "$f 없음" } }
+          if (-not (Test-Path "$([Environment]::GetFolderPath('Desktop'))\SID Backup.lnk")) { throw "바로가기 없음" }
+          $p = Start-Process "$app\SID Backup.exe" -PassThru; Start-Sleep 5
+          $i = Get-Content "$env:SIDBACKUP_HOME\running.json" | ConvertFrom-Json
+          $s = Invoke-RestMethod -Method Post -Uri "http://$($i.Host)/api/state" -Headers @{ "X-Sid-Token" = $i.Token } -Body "{}"
+          if (-not $s.ffmpeg) { throw "ffmpeg를 못 찾음" }
+          Set-ItemProperty $run "SID Backup" "old"
+          Install   # 켜져 있을 때 덮어 설치
+          if (-not $p.HasExited) { throw "꺼지지 않음" }
+          if ((Get-ItemProperty $run)."SID Backup" -notlike "*Programs\SID Backup*--tray") { throw "자동 실행 위치가 안 바뀜" }
+          Start-Process "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES" -Wait; Start-Sleep 4
+          if (Test-Path "$app\SID Backup.exe") { throw "안 지워짐" }
+          if ((Get-ItemProperty $run)."SID Backup") { throw "자동 실행이 남음" }
+          if (-not (Test-Path "$env:SIDBACKUP_HOME\config.json")) { Get-ChildItem $env:SIDBACKUP_HOME; if (-not (Test-Path $env:SIDBACKUP_HOME)) { throw "기록이 지워짐" } }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SID-Backup-Setup
+          path: dist-setup/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: SID-Backup-windows
