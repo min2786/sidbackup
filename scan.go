@@ -53,7 +53,19 @@ func listFiles(root, rel string) (out []*Entry, warn []string, err error) {
 	if st, e := os.Stat(base); e != nil || !st.IsDir() {
 		return nil, nil, fmt.Errorf("폴더를 열 수 없습니다: %s", base)
 	}
-	err = filepath.WalkDir(base, func(p string, d fs.DirEntry, e error) error {
+	// 폴더 자체가 바로가기(정션)면 실제 위치를 훑고, 이름은 원래 위치로 기록한다
+	real := base
+	if st, e := os.Lstat(base); e == nil && !st.IsDir() {
+		if r, e := filepath.EvalSymlinks(base); e == nil {
+			real = r
+		} else if r, e := os.Readlink(base); e == nil {
+			real = r
+		}
+	}
+	if _, e := os.ReadDir(real); e != nil {
+		return nil, nil, fmt.Errorf("폴더를 읽을 수 없습니다: %s", base)
+	}
+	err = filepath.WalkDir(real, func(p string, d fs.DirEntry, e error) error {
 		if e != nil {
 			warn = append(warn, p+": "+e.Error())
 			if d != nil && d.IsDir() {
@@ -76,7 +88,8 @@ func listFiles(root, rel string) (out []*Entry, warn []string, err error) {
 			warn = append(warn, p+": "+e.Error())
 			return nil
 		}
-		r, e := filepath.Rel(root, p)
+		r, e := filepath.Rel(real, p)
+		r = filepath.Join(filepath.FromSlash(rel), r)
 		if e != nil {
 			return e
 		}
@@ -267,6 +280,7 @@ func buildScan(root, sub string, cfg *Config, now time.Time) (*ScanResult, error
 func (a *App) startScan() {
 	a.mu.Lock()
 	if a.scanning {
+		a.scanMore = true // 검사하는 동안 폴더가 바뀌었으면 끝나고 다시 한다
 		a.mu.Unlock()
 		return
 	}
@@ -292,8 +306,14 @@ func (a *App) startScan() {
 			out[l.Path] = r
 		}
 		a.mu.Lock()
-		defer a.mu.Unlock()
-		a.scanning = false
+		again := a.scanMore
+		defer func() {
+			a.mu.Unlock()
+			if again {
+				a.startScan()
+			}
+		}()
+		a.scanning, a.scanMore = false, false
 		a.scanN++
 		if err := errs[cfg.Root]; err != nil {
 			a.scanErr, a.scan = err.Error(), nil
@@ -392,6 +412,8 @@ type locView struct {
 	Name  string    `json:"name"`
 	Bytes int64     `json:"bytes"`
 	OK    bool      `json:"ok"`
+	Files int       `json:"files"`
+	Pin   bool      `json:"pin"` // 전체를 건드리지 않음으로 설정함
 	Dirs  []dirView `json:"dirs"`
 }
 
@@ -405,9 +427,9 @@ func (a *App) dirList(now time.Time) []locView {
 			r = a.scan
 		}
 		if r != nil {
-			v.OK, v.Bytes = true, r.Bytes
+			v.OK, v.Bytes, v.Files, v.Pin = true, r.Bytes, r.Files, i == 0 && a.cfg.effective("").Pinned
 			for d, s := range r.dirs {
-				if d == "" || l.Rel != "" && !inDir(d, l.Rel) || s.seq == 0 && (s.free == 0 || strings.Count(d, "/") > 2) {
+				if d == "" || l.Rel != "" && !inDir(d, l.Rel) || s.seq == 0 && strings.Count(d, "/") > 5 {
 					continue
 				}
 				v.Dirs = append(v.Dirs, dirView{d, s.seq, s.num, s.free, max(0, int(now.Sub(time.Unix(0, s.last)).Hours()/24))})

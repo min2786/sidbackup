@@ -266,3 +266,37 @@ func TestShrinkFolders(t *testing.T) {
 		t.Fatal("기록이 남았다")
 	}
 }
+
+// 화면에 보낼 폴더 나무에 렌더가 있어야 한다. 작업 폴더가 바로가기여도 같다.
+func TestDirList(t *testing.T) {
+	a, root, _ := setup(t)
+	fill(t, root)
+	check := func() {
+		t.Helper()
+		a.startScan()
+		for i := 0; i < 200; i++ {
+			time.Sleep(20 * time.Millisecond)
+			a.mu.Lock()
+			l, busy := a.dirList(time.Now()), a.scanning
+			a.mu.Unlock()
+			if busy {
+				continue
+			}
+			for _, d := range l[0].Dirs {
+				if d.Rel == "거래처 A" && d.Seq > 0 {
+					return
+				}
+			}
+			t.Fatal(l)
+		}
+		t.Fatal("검사가 끝나지 않음")
+	}
+	check()
+	link := filepath.Join(t.TempDir(), "work")
+	if os.Symlink(root, link) == nil {
+		a.mu.Lock()
+		a.cfg.Root = link
+		a.mu.Unlock()
+		check()
+	}
+}

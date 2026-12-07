@@ -132,6 +132,7 @@ type App struct {
 	queue    chan *Job
 	scan     *ScanResult
 	scanning bool
+	scanMore bool
 	scanErr  string
 	scanN    int                    // 검사할 때마다 늘어난다
 	more     map[string]*ScanResult // 직접 추가한 폴더

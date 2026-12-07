@@ -134,13 +134,35 @@ func setBoot(on bool) error {
 	return nil
 }
 
-// pickFolder: 윈도우 폴더 고르기 창
-func pickFolder() string {
-	c := exec.Command("powershell", "-NoProfile", "-STA", "-Command", `[Console]::OutputEncoding=[Text.Encoding]::UTF8;Add-Type -AssemblyName System.Windows.Forms;$f=New-Object System.Windows.Forms.Form -Property @{TopMost=$true};$d=New-Object System.Windows.Forms.FolderBrowserDialog;if($d.ShowDialog($f) -eq 'OK'){$d.SelectedPath}`)
-	c.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
-	o, err := c.Output()
-	if err != nil {
-		return ""
+// drives: 폴더 찾기에 보여 줄 드라이브
+func drives() (out []place) {
+	mask, _, _ := pDrives.Call()
+	for i := 0; i < 26; i++ {
+		if mask&(1<<i) == 0 {
+			continue
+		}
+		l := string(rune('A'+i)) + ":"
+		p, _ := syscall.UTF16PtrFromString(l + `\`)
+		t, _, _ := pDriveType.Call(uintptr(unsafe.Pointer(p)))
+		if t != 2 && t != 3 && t != 4 {
+			continue
+		}
+		var name [261]uint16
+		if t != 4 {
+			if r, _, _ := pVolume.Call(uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&name[0])), 261, 0, 0, 0, 0, 0); r == 0 {
+				continue
+			}
+		}
+		n := syscall.UTF16ToString(name[:])
+		if n == "" {
+			n = "디스크"
+		}
+		out = append(out, place{n + " (" + l + ")", l + `\`})
 	}
-	return strings.TrimSpace(strings.TrimPrefix(string(o), "\xEF\xBB\xBF"))
+	return
+}
+
+func hiddenDir(st os.FileInfo) bool {
+	d, ok := st.Sys().(*syscall.Win32FileAttributeData)
+	return ok && d.FileAttributes&6 != 0
 }

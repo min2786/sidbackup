@@ -37,7 +37,8 @@ func openWindow(url, dir string)                 { fmt.Println(url) }
 func openPath(p string)                          { fmt.Println("open", p) }
 func alert(msg string)                           { fmt.Println(msg) }
 func setBoot(bool) error                         { return nil }
-func pickFolder() string                         { return os.Getenv("SIDBACKUP_PICK") }
+func drives() []place                            { return []place{{"디스크", "/"}} }
+func hiddenDir(st os.FileInfo) bool              { return false }
 func startTray([]byte, func(), func())           {}
 func stopTray()                                  {}
 func trayTip(string)                             {}

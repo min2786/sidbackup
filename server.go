@@ -18,7 +18,7 @@ import (
 //go:embed ui
 var uiFS embed.FS
 
-const version = "0.5.0"
+const version = "0.5.1"
 
 type archView struct {
 	ID      string           `json:"id"`
@@ -552,7 +552,11 @@ func (a *App) handler(host string) http.Handler {
 		}
 		return out, nil
 	})
-	api("pick", func(*req) (any, error) { return map[string]string{"path": pickFolder()}, nil })
+	api("browse", func(q *req) (any, error) { return browse(q.Path, q.Action == "near") })
+	api("mkdir", func(q *req) (any, error) {
+		p, err := makeDir(q.Path, q.Note)
+		return map[string]string{"path": p}, err
+	})
 	api("prefs", func(q *req) (any, error) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
