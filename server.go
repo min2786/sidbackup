@@ -22,7 +22,7 @@ import (
 //go:embed ui/index.html
 var indexHTML []byte
 
-const version = "0.1.0"
+const version = "0.1.1"
 
 // makeThumb: 디스크 없이도 알아볼 수 있게 대표 이미지 한 장을 남긴다.
 func (a *App) makeThumb(ar *Archive) {

@@ -50,7 +50,7 @@ type Entry struct {
 	MTime   int64  `json:"mtime"`
 	Kind    string `json:"kind"`
 	SHA     string `json:"sha,omitempty"`    // 원본 파일 전체 해시
-	Method  string `json:"method,omitempty"` // store, mkv, jxl
+	Method  string `json:"method,omitempty"` // store, mkv, mkva, ffv1, jxl
 	Member  string `json:"member,omitempty"` // ZIP 안 이름
 	Frame   int    `json:"frame,omitempty"`
 	PixSHA  string `json:"pix,omitempty"` // 픽셀 해시
@@ -192,7 +192,7 @@ func loadArchive(path string) (*Archive, error) {
 			return nil, errors.New("잘못된 목록 파일")
 		}
 		for _, e := range bd.Files {
-			if e == nil || !safeRel(e.Rel) || e.Meta < 0 || ((e.Method == "mkv" || e.Method == "jxl") && e.Meta >= len(bd.Metas)) {
+			if e == nil || !safeRel(e.Rel) || e.Meta < 0 || (e.Method != "" && e.Method != "store" && e.Meta >= len(bd.Metas)) {
 				return nil, errors.New("잘못된 목록 파일")
 			}
 		}

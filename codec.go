@@ -42,14 +42,76 @@ func (a *App) ff(ctx context.Context, args ...string) *exec.Cmd {
 
 func size(m *PngMeta) string { return fmt.Sprintf("%dx%d", m.W, m.H) }
 
-// encodeMKV: 8비트 RGB 프레임들을 무손실 H.264(RGB)로 묶는다.
-func (a *App) encodeMKV(ctx context.Context, dst string, m *PngMeta, mode string, n int, frame func(i int) ([]byte, error)) error {
+// 시퀀스 전체를 무손실 영상 파일 하나로 묶는 방식들.
+//
+//	mkv  8비트 RGB: 무손실 H.264(RGB)
+//	mkva 8비트 투명: 세로로 두 배인 화면의 위쪽에 색, 아래쪽에 투명 값을 담은 무손실 H.264(RGB)
+//	ffv1 16비트와 흑백: FFV1
+func seqMethod(m *PngMeta) string {
+	switch {
+	case m.Color == 2 && m.Depth == 8:
+		return "mkv"
+	case m.Color == 6 && m.Depth == 8:
+		return "mkva"
+	case ffv1Fmt(m) != "":
+		return "ffv1"
+	}
+	return ""
+}
+
+func ffv1Fmt(m *PngMeta) string {
+	return map[string]string{"gray": "gray", "gray16be": "gray16le", "rgb48be": "gbrp16le", "rgba64be": "gbrap16le"}[m.pixFmt()]
+}
+
+// coded: 영상 안에 실제로 담기는 화면의 크기와 형식
+func coded(method string, m *PngMeta) *PngMeta {
+	if method == "mkva" {
+		return &PngMeta{W: m.W, H: m.H * 2, Color: 2, Depth: 8}
+	}
+	return m
+}
+
+func packFrame(method string, m *PngMeta, raw []byte) []byte {
+	if method != "mkva" {
+		return raw
+	}
+	n := m.W * m.H
+	out := make([]byte, n*6)
+	for i := 0; i < n; i++ {
+		copy(out[i*3:], raw[i*4:i*4+3])
+		v := raw[i*4+3]
+		k := (n + i) * 3
+		out[k], out[k+1], out[k+2] = v, v, v
+	}
+	return out
+}
+
+func unpackFrame(method string, m *PngMeta, raw []byte) []byte {
+	if method != "mkva" {
+		return raw
+	}
+	n := m.W * m.H
+	out := make([]byte, n*4)
+	for i := 0; i < n; i++ {
+		copy(out[i*4:], raw[i*3:i*3+3])
+		out[i*4+3] = raw[(n+i)*3]
+	}
+	return out
+}
+
+func (a *App) encodeSeq(ctx context.Context, dst, method string, m *PngMeta, mode string, n int, frame func(i int) ([]byte, error)) error {
 	preset := "veryfast"
 	if mode == "max" {
 		preset = "slow"
 	}
-	c := a.ff(ctx, "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", size(m), "-r", "30", "-i", "pipe:0",
-		"-c:v", "libx264rgb", "-preset", preset, "-qp", "0", "-g", "30", "-f", "matroska", dst)
+	cm := coded(method, m)
+	args := []string{"-f", "rawvideo", "-pix_fmt", cm.pixFmt(), "-s", size(cm), "-r", "30", "-i", "pipe:0"}
+	if method == "ffv1" {
+		args = append(args, "-c:v", "ffv1", "-level", "3", "-g", "1", "-context", "1", "-slicecrc", "1", "-pix_fmt", ffv1Fmt(m))
+	} else {
+		args = append(args, "-c:v", "libx264rgb", "-preset", preset, "-qp", "0", "-g", "30")
+	}
+	c := a.ff(ctx, append(args, "-f", "matroska", dst)...)
 	var eb bytes.Buffer
 	c.Stderr = &eb
 	in, err := c.StdinPipe()
@@ -63,7 +125,7 @@ func (a *App) encodeMKV(ctx context.Context, dst string, m *PngMeta, mode string
 	for i := 0; i < n && werr == nil; i++ {
 		var raw []byte
 		if raw, werr = frame(i); werr == nil {
-			_, werr = in.Write(raw)
+			_, werr = in.Write(packFrame(method, m, raw))
 		}
 	}
 	in.Close()

@@ -201,10 +201,27 @@ func TestFullCycle(t *testing.T) {
 		}
 	}
 	t.Log(meth, "원본", raw, "보관", size)
-	if lg, _ := os.ReadFile(filepath.Join(a.dir, "log.txt")); bytes.Contains(lg, []byte("원본 그대로")) {
+	if lg, _ := os.ReadFile(filepath.Join(a.dir, "log.txt")); bytes.Contains(lg, []byte("압축 ")) {
 		t.Error(string(lg))
 	}
-	if meth["mkv"] != 29 || meth["jxl"] < 20 {
+	files := map[string]map[string]bool{}
+	for _, b := range ar.Bundles {
+		for _, f := range b.Files {
+			if strings.Contains(f.Rel, "render/") && f.Method != "store" {
+				k, _, _ := seqKey(f.Rel)
+				if files[k] == nil {
+					files[k] = map[string]bool{}
+				}
+				files[k][f.Member] = true
+			}
+		}
+	}
+	for k, v := range files {
+		if len(v) != 1 {
+			t.Error("시퀀스가 파일 하나가 아님", k, v)
+		}
+	}
+	if meth["mkv"] != 29 || meth["mkva"] != 10 || meth["ffv1"] != 20 || meth["jxl"] != 2 {
 		t.Error("압축 방식이 예상과 다름", meth)
 	}
 	same(t, before, snapshot(t, root)) // 백업은 원본을 건드리지 않는다

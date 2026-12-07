@@ -335,12 +335,24 @@ func planBundles(cfg *Config, files []*Entry) []*Bundle {
 		if cur.Raw > 0 && (cur.Raw+total > limit || cur.Raw >= 1e9 || rank(cur.Files[0]) != rank(files[i])) {
 			push()
 		}
-		for ; i < k; i++ {
-			if cur.Raw > 0 && cur.Raw+files[i].Size > limit {
+		unit := func(e *Entry) string {
+			if key, _, ok := seqKey(e.Rel); ok && e.Kind == "render" {
+				return key
+			}
+			return e.Rel
+		}
+		for i < k { // 시퀀스는 한 묶음에 통째로(200GB 까지)
+			n, sz := i, int64(0)
+			for n < k && unit(files[n]) == unit(files[i]) && (n == i || sz+files[n].Size <= max(limit, 200e9)) {
+				sz += files[n].Size
+				n++
+			}
+			if cur.Raw > 0 && cur.Raw+sz > limit {
 				push()
 			}
-			cur.Files = append(cur.Files, files[i])
-			cur.Raw += files[i].Size
+			cur.Files = append(cur.Files, files[i:n]...)
+			cur.Raw += sz
+			i = n
 		}
 	}
 	push()
@@ -678,8 +690,8 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 			continue
 		}
 		k, n, isSeq := seqKey(e.Rel)
-		c := cand{e, m, fmt.Sprint(k, "|", m.W, "x", m.H), n, md}
-		if isSeq && m.Color == 2 && m.Depth == 8 {
+		c := cand{e, m, fmt.Sprint(k, "|", m.W, "x", m.H, "|", m.Color, "|", m.Depth), n, md}
+		if isSeq && seqMethod(m) != "" {
 			seqs = append(seqs, c)
 		} else {
 			singles = append(singles, c)
@@ -693,8 +705,8 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 	})
 	for i := 0; i < len(seqs); {
 		k := i + 1
-		// 빠진 프레임이 있으면 거기서 나눈다. 한 덩어리는 최대 240장.
-		for k < len(seqs) && k-i < 240 && seqs[k].key == seqs[i].key && seqs[k].num == seqs[k-1].num+1 {
+		// 시퀀스 하나를 파일 하나로. 빠진 프레임이 있어도 파일 이름을 따로 기억하므로 그대로 되살아난다.
+		for k < len(seqs) && seqs[k].key == seqs[i].key {
 			k++
 		}
 		run := seqs[i:k]
@@ -710,7 +722,8 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 		path := filepath.Join(tmp, name)
 		pix, metas := make([]string, len(run)), make([]*PngMeta, len(run))
 		var orig int64
-		e := a.encodeMKV(j.ctx, path, run[0].m, run[0].md, len(run), func(n int) ([]byte, error) {
+		method := seqMethod(run[0].m)
+		e := a.encodeSeq(j.ctx, path, method, run[0].m, run[0].md, len(run), func(n int) ([]byte, error) {
 			if err := a.gate(j); err != nil {
 				return nil, err
 			}
@@ -718,7 +731,7 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 			if err != nil {
 				return nil, err
 			}
-			if m.W != run[0].m.W || m.H != run[0].m.H || m.Color != 2 || m.Depth != 8 {
+			if m.W != run[0].m.W || m.H != run[0].m.H || m.Color != run[0].m.Color || m.Depth != run[0].m.Depth {
 				return nil, errPNGUnsupported
 			}
 			pix[n], metas[n] = sum(raw), m
@@ -726,11 +739,11 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 			return raw, nil
 		})
 		if e == nil {
-			e = a.decodeRaw(j.ctx, path, run[0].m, len(run), func(n int, raw []byte) error {
+			e = a.decodeRaw(j.ctx, path, coded(method, run[0].m), len(run), func(n int, raw []byte) error {
 				if err := a.gate(j); err != nil {
 					return err
 				}
-				if sum(raw) != pix[n] {
+				if sum(unpackFrame(method, run[0].m, raw)) != pix[n] {
 					return errors.New("픽셀이 원본과 다릅니다")
 				}
 				return nil
@@ -742,14 +755,15 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 		st, se := os.Stat(path)
 		if e != nil || se != nil || float64(st.Size()) > float64(orig)*0.9 {
 			if e != nil {
-				a.logf("시퀀스를 원본 그대로 보관 %s: %v", run[0].e.Rel, e)
+				a.logf("시퀀스를 한 장씩 압축 %s: %v", run[0].e.Rel, e)
 			}
 			os.Remove(path)
+			singles = append(singles, run...)
 			continue
 		}
 		members = append(members, name)
 		for n, c := range run {
-			c.e.Method, c.e.Member, c.e.Frame, c.e.PixSHA, c.e.Meta = "mkv", "_sid/"+name, n, pix[n], metaOf(metas[n])
+			c.e.Method, c.e.Member, c.e.Frame, c.e.PixSHA, c.e.Meta = method, "_sid/"+name, n, pix[n], metaOf(metas[n])
 			a.add(j, c.e.Size)
 		}
 	}
@@ -971,9 +985,10 @@ func (a *App) restoreBundle(j *Job, b *Bundle, es []*Entry, path, root string, f
 			return err
 		}
 		g := groups[mem]
-		want, frames := map[int]*Entry{}, 0
+		// 영상 일부가 손상돼 프레임이 빠져도 나머지를 살리도록, 순서가 아니라 픽셀 해시로 찾는다
+		want, frames := map[string][]*Entry{}, 0
 		for _, e := range g {
-			want[e.Frame] = e
+			want[e.PixSHA] = append(want[e.PixSHA], e)
 		}
 		for _, e := range b.Files { // 전체 프레임 수
 			if e.Member == mem {
@@ -982,7 +997,7 @@ func (a *App) restoreBundle(j *Job, b *Bundle, es []*Entry, path, root string, f
 		}
 		m0 := &b.Metas[g[0].Meta]
 		file := filepath.Join(tmp, "x"+filepath.Ext(mem))
-		finished := map[int]bool{}
+		finished := map[*Entry]bool{}
 		err := func() error {
 			zf := idx[mem]
 			if zf == nil {
@@ -991,30 +1006,30 @@ func (a *App) restoreBundle(j *Job, b *Bundle, es []*Entry, path, root string, f
 			if err := extract(zf, file); err != nil {
 				return err
 			}
-			return a.decodeRaw(j.ctx, file, m0, frames, func(n int, raw []byte) error {
+			return a.decodeRaw(j.ctx, file, coded(g[0].Method, m0), frames, func(_ int, buf []byte) error {
 				if err := a.gate(j); err != nil {
 					return err
 				}
-				e := want[n]
-				if e == nil {
-					return nil
-				}
-				finished[n] = true
-				m := &b.Metas[e.Meta]
-				err := errors.New("내용이 손상되었습니다")
-				if m.rawSize() == len(raw) && sum(raw) == e.PixSHA {
-					err = placeFile(root, e, func(w io.Writer, _ string) error { return encodePNG(w, m, raw) }, func(p string) error {
+				raw := unpackFrame(g[0].Method, m0, buf)
+				sha := sum(raw)
+				for _, e := range want[sha] {
+					if finished[e] {
+						continue
+					}
+					finished[e] = true
+					m := &b.Metas[e.Meta]
+					err := placeFile(root, e, func(w io.Writer, _ string) error { return encodePNG(w, m, raw) }, func(p string) error {
 						gm, gr, err := readPNG(p)
-						if err != nil || sum(gr) != e.PixSHA || string(gm.Pre) != string(m.Pre) || string(gm.Post) != string(m.Post) {
+						if err != nil || sum(gr) != sha || string(gm.Pre) != string(m.Pre) || string(gm.Post) != string(m.Post) {
 							return errors.New("되살린 PNG가 원본과 다릅니다")
 						}
 						return nil
 					})
+					if err != nil {
+						fail(e, err)
+					}
+					a.add(j, e.Size)
 				}
-				if err != nil {
-					fail(e, err)
-				}
-				a.add(j, e.Size)
 				return nil
 			})
 		}()
@@ -1022,11 +1037,12 @@ func (a *App) restoreBundle(j *Job, b *Bundle, es []*Entry, path, root string, f
 		if j.ctx.Err() != nil {
 			return j.ctx.Err()
 		}
-		if err != nil {
-			for n, e := range want {
-				if !finished[n] {
-					fail(e, err)
+		for _, e := range g {
+			if !finished[e] {
+				if err == nil {
+					err = errors.New("내용이 손상되었습니다")
 				}
+				fail(e, err)
 			}
 		}
 	}
@@ -1044,6 +1060,9 @@ func extract(zf *zip.File, dst string) error {
 		return err
 	}
 	_, err = io.Copy(w, r)
+	if errors.Is(err, zip.ErrChecksum) {
+		err = nil // 일부 손상. 프레임마다 해시를 확인하므로 살릴 수 있는 것은 살린다
+	}
 	if e := w.Close(); err == nil {
 		err = e
 	}
