@@ -2,8 +2,8 @@
 [Setup]
 AppId={{7C0B7C1E-5D0B-4B52-9E0B-51DBAC1CB020}
 AppName=SID Backup
-AppVersion={#Ver}
-AppVerName=SID Backup {#Ver}
+AppVersion={#SidVer}
+AppVerName=SID Backup {#SidVer}
 AppPublisher=SID
 DefaultDirName={localappdata}\Programs\SID Backup
 DisableProgramGroupPage=yes
@@ -17,11 +17,11 @@ WizardStyle=modern
 SetupIconFile=..\ui\a\sid.ico
 UninstallDisplayIcon={app}\sid.ico
 UninstallDisplayName=SID Backup
-VersionInfoVersion={#Ver}
+VersionInfoVersion={#SidVer}
 Compression=lzma2
 SolidCompression=yes
 OutputDir=..\dist-setup
-OutputBaseFilename=SID-Backup-Setup-{#Ver}
+OutputBaseFilename=SID-Backup-Setup-{#SidVer}
 
 [Languages]
 Name: "ko"; MessagesFile: "compiler:Languages\Korean.isl"

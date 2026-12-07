@@ -49,7 +49,7 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Host }
           $ver = [regex]::Match((Get-Content server.go -Raw), 'version\s*=\s*"([\d.]+)"').Groups[1].Value
           if (-not $ver) { throw "버전을 찾지 못함" }
-          & $iscc /Qp "/DVer=$ver" setup\setup.iss
+          & $iscc /Qp "/DSidVer=$ver" setup\setup.iss
           if ($LASTEXITCODE) { throw "설치 파일 실패" }
       - name: 설치하고 지워 보기
         shell: pwsh
