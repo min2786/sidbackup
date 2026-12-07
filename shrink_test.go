@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -157,8 +158,8 @@ func TestShrinkSpace(t *testing.T) {
 	a, root, _ := setup(t)
 	fill(t, root)
 	before := snapshot(t, root)
-	var space uint64
-	testSpace = func(string) (uint64, bool) { return space, true }
+	var space atomic.Uint64
+	testSpace = func(string) (uint64, bool) { return space.Load(), true }
 	defer func() { testSpace = nil }()
 	j, ar, err := a.createShrink("거래처 A/001_제품_260101", opt(func(o *Options) { o.Place = "c" }))
 	if err != nil {
@@ -168,9 +169,7 @@ func TestShrinkSpace(t *testing.T) {
 	a.mu.Lock()
 	j.cancel()
 	a.mu.Unlock()
-	for i := 0; i < 100 && j.active(); i++ {
-		time.Sleep(50 * time.Millisecond)
-	}
+	wait(t, a, j, "canceled")
 	got := snapshot(t, root)
 	for f := range got {
 		if strings.Contains(f, infoHead) {
@@ -178,7 +177,7 @@ func TestShrinkSpace(t *testing.T) {
 		}
 	}
 	same(t, before, got)
-	space = 1 << 40
+	space.Store(1 << 40)
 	j, x, err := a.createShrink("거래처 A/001_제품_260101", opt(func(o *Options) { o.Place = "c" }))
 	if err != nil || x != ar {
 		t.Fatal(err)
