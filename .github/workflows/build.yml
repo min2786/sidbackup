@@ -66,6 +66,7 @@ jobs:
           $i = Get-Content "$env:SIDBACKUP_HOME\running.json" | ConvertFrom-Json
           $s = Invoke-RestMethod -Method Post -Uri "http://$($i.Host)/api/state" -Headers @{ "X-Sid-Token" = $i.Token } -Body "{}"
           if (-not $s.ffmpeg) { throw "ffmpeg를 못 찾음" }
+          if (-not (Test-Path $run)) { New-Item $run -Force | Out-Null }
           Set-ItemProperty $run "SID Backup" "old"
           Install   # 켜져 있을 때 덮어 설치
           if (-not $p.HasExited) { throw "꺼지지 않음" }
