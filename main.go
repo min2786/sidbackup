@@ -9,7 +9,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -52,7 +54,18 @@ func main() {
 	var t [24]byte
 	rand.Read(t[:])
 	a.token = hex.EncodeToString(t[:])
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	addr, again := "127.0.0.1:0", false
+	if p, k := os.Getenv("SIDBACKUP_ADDR"), os.Getenv("SIDBACKUP_TOKEN"); p != "" && k != "" {
+		addr, a.token, again = p, k, true // 업데이트 뒤 다시 켜짐: 열려 있던 창이 그대로 이어진다
+	}
+	if exe, err := os.Executable(); err == nil {
+		os.Remove(exe + ".old")
+	}
+	ln, err := net.Listen("tcp", addr)
+	for i := 0; err != nil && again && i < 40; i++ {
+		time.Sleep(250 * time.Millisecond)
+		ln, err = net.Listen("tcp", addr)
+	}
 	if err != nil {
 		alert(err.Error())
 		return
@@ -62,21 +75,53 @@ func main() {
 	os.WriteFile(lock, b, 0o600)
 	a.startScan()
 	go http.Serve(ln, a.handler(host))
-	openWindow("http://"+host+"/#"+a.token, dir)
-
-	// 창을 닫고 5분이 지났고 진행 중인 작업이 없으면 끝낸다
-	for {
-		time.Sleep(10 * time.Second)
+	show := func() { openWindow("http://"+host+"/#"+a.token, dir) }
+	quit := func() {
 		a.mu.Lock()
-		busy := time.Since(a.lastPoll) < 5*time.Minute
-		for _, j := range a.jobs {
-			busy = busy || j.State == "queued" || j.State == "running"
+		a.saveCfg()
+		os.Remove(lock)
+		stopTray()
+		os.Exit(0)
+	}
+	a.restart = func() error {
+		exe, undo, err := swapExe()
+		if err != nil {
+			return err
 		}
-		if !busy {
-			a.saveCfg()
-			os.Remove(lock)
-			os.Exit(0)
+		ln.Close()
+		os.Remove(lock)
+		stopTray()
+		c := exec.Command(exe)
+		c.Env = append(os.Environ(), "SIDBACKUP_ADDR="+host, "SIDBACKUP_TOKEN="+a.token)
+		if err := c.Start(); err != nil {
+			undo()
+			exec.Command(exe).Start()
+		}
+		os.Exit(0)
+		return nil
+	}
+	ico, _ := uiFS.ReadFile("ui/a/sid.ico")
+	startTray(ico, show, quit)
+	if !again && !slices.Contains(os.Args[1:], "--tray") && os.Getenv("SIDBACKUP_NOWINDOW") == "" {
+		show()
+	}
+	os.Unsetenv("SIDBACKUP_ADDR")
+	os.Unsetenv("SIDBACKUP_TOKEN")
+
+	// 새 버전은 켤 때와 6시간마다 확인한다
+	for n := 0; ; n++ {
+		a.mu.Lock()
+		ask, tip := !a.cfg.NoNotify || a.cfg.AutoUpdate, "SID Backup"
+		for _, j := range a.jobs {
+			if j.State == "running" || j.State == "waiting" {
+				tip = "SID Backup: " + j.Msg
+			}
 		}
 		a.mu.Unlock()
+		trayTip(tip)
+		if ask && n%2160 == 1 {
+			go a.checkUpdate()
+		}
+		time.Sleep(10 * time.Second)
 	}
 }

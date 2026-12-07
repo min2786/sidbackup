@@ -1,107 +1,58 @@
 package main
 
 import (
-	"bytes"
 	"crypto/subtle"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	"image/color"
-	"image/jpeg"
-	_ "image/png"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
-//go:embed ui/index.html
-var indexHTML []byte
+//go:embed ui
+var uiFS embed.FS
 
-const version = "0.1.2"
-
-// makeThumb: 디스크 없이도 알아볼 수 있게 대표 이미지 한 장을 남긴다.
-func (a *App) makeThumb(ar *Archive) {
-	var pick *Entry
-	for _, want := range []string{"render", "image"} {
-		var l []*Entry
-		for _, b := range ar.Bundles {
-			for _, e := range b.Files {
-				x := strings.ToLower(filepath.Ext(e.Rel))
-				if e.Kind == want && (x == ".png" || x == ".jpg" || x == ".jpeg") && e.Size < 200<<20 {
-					l = append(l, e)
-				}
-			}
-		}
-		if len(l) > 0 {
-			pick = l[len(l)/2]
-			break
-		}
-	}
-	if pick == nil {
-		return
-	}
-	f, err := os.Open(srcPath(ar, pick))
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	if c, _, err := image.DecodeConfig(f); err != nil || c.Width*c.Height > 100e6 {
-		return
-	}
-	f.Seek(0, 0)
-	img, _, err := image.Decode(f)
-	if err != nil {
-		return
-	}
-	b := img.Bounds()
-	w := 320
-	h := max(1, b.Dy()*w/b.Dx())
-	if h > 320 {
-		h = 320
-		w = max(1, b.Dx()*h/b.Dy())
-	}
-	out := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			r, g, bl, al := img.At(b.Min.X+x*b.Dx()/w, b.Min.Y+y*b.Dy()/h).RGBA()
-			n := 0xffff - al // 투명한 곳은 흰색
-			out.Set(x, y, color.RGBA64{uint16(r + n), uint16(g + n), uint16(bl + n), 0xffff})
-		}
-	}
-	var buf bytes.Buffer
-	if jpeg.Encode(&buf, out, &jpeg.Options{Quality: 82}) == nil {
-		d := filepath.Join(a.dir, "catalog", "thumbs")
-		os.MkdirAll(d, 0o755)
-		os.WriteFile(filepath.Join(d, ar.ID+".jpg"), buf.Bytes(), 0o644)
-	}
-}
+const version = "0.2.0"
 
 type archView struct {
-	ID      string   `json:"id"`
-	Title   string   `json:"title"`
-	Mode    string   `json:"mode"`
-	Created string   `json:"created"`
-	Note    string   `json:"note"`
-	Root    string   `json:"root"`
-	Files   int      `json:"files"`
-	Raw     int64    `json:"raw"`
-	Size    int64    `json:"size"`
-	Done    bool     `json:"done"`
-	Deleted int      `json:"deleted"`
-	Copies  int      `json:"copies"`
-	Have    int      `json:"have"`
-	Disks   []string `json:"disks"`
-	Skipped int      `json:"skipped"`
-	Match   []string `json:"match,omitempty"`
+	ID      string           `json:"id"`
+	Title   string           `json:"title"`
+	Mode    string           `json:"mode"`
+	Created string           `json:"created"`
+	Note    string           `json:"note"`
+	Root    string           `json:"root"`
+	Files   int              `json:"files"`
+	Raw     int64            `json:"raw"`
+	Size    int64            `json:"size"`
+	Done    bool             `json:"done"`
+	Deleted int              `json:"deleted"`
+	Copies  int              `json:"copies"`
+	Have    int              `json:"have"`
+	Disks   []string         `json:"disks"`
+	Skipped int              `json:"skipped"`
+	Match   []string         `json:"match,omitempty"`
+	Rel     string           `json:"rel"`
+	Thumb   int              `json:"thumb"`
+	Folder  bool             `json:"folder"`
+	Set     string           `json:"set"`
+	Per     map[string]int64 `json:"per"`   // 디스크마다 담긴 용량
+	Order   []string         `json:"order"` // 담은 디스크 순서
 }
 
 func (a *App) view(ar *Archive) archView { // a.mu 필요
-	v := archView{ID: ar.ID, Title: ar.Title, Mode: ar.Mode, Created: ar.Created.Format("2006-01-02 15:04"), Note: ar.Note, Root: ar.Root, Done: ar.done(), Copies: ar.Copies, Have: 99, Disks: []string{}, Skipped: len(ar.Skipped)}
+	if ar.cache != nil {
+		return *ar.cache
+	}
+	v := archView{ID: ar.ID, Title: ar.Title, Mode: ar.Mode, Created: ar.Created.Format("2006-01-02 15:04"), Note: ar.Note, Root: ar.Root, Done: ar.done(), Copies: ar.Copies, Have: 99, Disks: []string{}, Skipped: len(ar.Skipped), Rel: ar.Rel, Thumb: ar.Thumb, Per: map[string]int64{}, Order: []string{}}
+	if ar.Opt != nil {
+		v.Set, v.Folder = ar.Opt.summary(), ar.Opt.Form == "f"
+	}
 	for _, b := range ar.Bundles {
 		v.Files += len(b.Files)
 		v.Raw += b.Raw
@@ -114,7 +65,9 @@ func (a *App) view(ar *Archive) archView { // a.mu 필요
 			}
 			if !contains(v.Disks, l) {
 				v.Disks = append(v.Disks, l)
+				v.Order = append(v.Order, l)
 			}
+			v.Per[l] += b.Size
 		}
 		for _, e := range b.Files {
 			if e.Deleted {
@@ -123,13 +76,22 @@ func (a *App) view(ar *Archive) archView { // a.mu 필요
 		}
 	}
 	sort.Strings(v.Disks)
+	ar.cache = &v
 	return v
 }
 
 type req struct {
 	ID, Rel, Mode, Drive, Path, Action, Token, Prefix, Target, Note, Q string
-	Items                                                              []struct{ Rel, Mode string }
-	Settings                                                           Settings
+	What, Fmt, Dup, Fin                                                string
+	Picks                                                              []string
+	From, To, N                                                        int
+	Items                                                              []struct {
+		Rel, Mode string
+		Opt       *Options
+	}
+	Opt      *Options
+	Settings Settings
+	Prefs    map[string]bool
 }
 
 func (a *App) handler(host string) http.Handler {
@@ -164,17 +126,58 @@ func (a *App) handler(host string) http.Handler {
 	}
 
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := uiFS.ReadFile("ui/index.html")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Write(indexHTML)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Write(b)
 	})
-	mux.HandleFunc("GET /thumb/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if id := r.PathValue("id"); okTok(r.URL.Query().Get("t")) && safeName(id) {
-			http.ServeFile(w, r, filepath.Join(a.dir, "catalog", "thumbs", id+".jpg"))
+	mux.HandleFunc("GET /a/{f}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "max-age=86400")
+		if strings.HasSuffix(r.URL.Path, ".woff2") {
+			w.Header().Set("Content-Type", "font/woff2")
+		}
+		http.ServeFileFS(w, r, uiFS, "ui/a/"+r.PathValue("f"))
+	})
+	// 그림과 내려받기는 주소에 확인값을 붙인다
+	get := func(pat string, f http.HandlerFunc) {
+		mux.HandleFunc("GET "+pat, func(w http.ResponseWriter, r *http.Request) {
+			if !okTok(r.URL.Query().Get("t")) {
+				http.Error(w, "forbidden", 403)
+				return
+			}
+			f(w, r)
+		})
+	}
+	get("/thumb/{id}/{n}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		n, err := strconv.Atoi(r.PathValue("n"))
+		if err != nil || n < 0 || n > 9 || !safeName(id) {
+			http.NotFound(w, r)
 			return
 		}
-		http.NotFound(w, r)
+		http.ServeFile(w, r, a.thumbPath(id, n))
+	})
+	get("/pthumb", func(w http.ResponseWriter, r *http.Request) {
+		rel := r.URL.Query().Get("rel")
+		if !safeRel(rel) {
+			http.NotFound(w, r)
+			return
+		}
+		p := a.projThumb(rel)
+		if st, err := os.Stat(p); p == "" || err != nil || st.Size() == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeFile(w, r, p)
+	})
+	get("/history.csv", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="SID-Backup-history.csv"`)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.histCSV(w)
 	})
 	// 다시 실행했을 때 이미 켜진 프로그램인지 확인하는 용도
 	api("ping", func(*req) (any, error) { return nil, nil })
@@ -200,7 +203,8 @@ func (a *App) handler(host string) http.Handler {
 			ms = []Mount{}
 		}
 		return map[string]any{"root": a.cfg.Root, "free": free, "total": total, "mounts": ms, "disks": disks, "jobs": append([]*Job{}, a.jobs...),
-			"archives": ar, "scanning": a.scanning, "scanErr": a.scanErr, "scan": a.scan, "ffmpeg": a.ffmpeg != "", "version": version}, nil
+			"archives": ar, "scanning": a.scanning, "scanErr": a.scanErr, "scan": a.scan, "ffmpeg": a.ffmpeg != "", "version": version,
+			"upd": a.upd, "hist": len(a.hist), "cfg": map[string]any{"auto": a.cfg.AutoUpdate, "notify": !a.cfg.NoNotify, "pause": !a.cfg.NoPause, "boot": a.cfg.Boot, "preset": a.cfg.Preset, "pcdir": a.cfg.PCDir}}, nil
 	})
 	api("root", func(q *req) (any, error) {
 		p := filepath.Clean(strings.Trim(strings.TrimSpace(q.Path), `"`))
@@ -282,8 +286,12 @@ func (a *App) handler(host string) http.Handler {
 			return nil, errors.New("백업할 항목을 골라 주세요")
 		}
 		id := ""
-		for _, it := range q.Items {
-			if it.Mode != "mkv" {
+		for i := range q.Items {
+			it := &q.Items[i]
+			if it.Opt != nil {
+				it.Mode = "all"
+			}
+			if it.Mode != "mkv" && (it.Opt == nil || it.Opt.Place != "c") {
 				var err error
 				if id, err = a.register(q.Drive); err != nil {
 					return nil, err
@@ -293,7 +301,7 @@ func (a *App) handler(host string) http.Handler {
 		}
 		var errs []string
 		for _, it := range q.Items {
-			if _, err := a.createBackup(it.Rel, it.Mode, id); err != nil {
+			if _, err := a.createBackup(it.Rel, it.Mode, id, it.Opt); err != nil {
 				errs = append(errs, err.Error())
 			}
 		}
@@ -340,7 +348,12 @@ func (a *App) handler(host string) http.Handler {
 			}
 		}
 		return withArch(q, func(ar *Archive) error {
-			a.addJob(&Job{Type: "restore", Arch: ar.ID, Title: ar.Title, prefix: q.Prefix, target: q.Target})
+			for _, p := range q.Picks {
+				if p != "" && !safeRel(p) {
+					return errors.New("잘못된 요청입니다")
+				}
+			}
+			a.addJob(&Job{Type: "restore", Arch: ar.ID, Title: ar.Title, prefix: q.Prefix, target: q.Target, what: q.What, picks: q.Picks, from: q.From, to: q.To, keepMKV: q.Fmt == "m", skipDup: q.Dup == "s", fin: q.Fin})
 			return nil
 		})
 	})
@@ -369,6 +382,37 @@ func (a *App) handler(host string) http.Handler {
 	api("note", func(q *req) (any, error) {
 		q.Action = "any"
 		return withArch(q, func(ar *Archive) error { ar.Note = q.Note; return a.saveArchive(ar) })
+	})
+	api("kinds", func(q *req) (any, error) { // 복원 화면: 종류별 용량과 필요한 디스크
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		ar := a.archives[q.ID]
+		if ar == nil {
+			return nil, errors.New("보관 기록이 없습니다")
+		}
+		type sum struct {
+			Files int      `json:"files"`
+			Bytes int64    `json:"bytes"`
+			Disks []string `json:"disks"`
+		}
+		out := map[string]*sum{"a": {}, "s": {}, "w": {}}
+		for _, b := range ar.Bundles {
+			for _, e := range b.Files {
+				for _, k := range []string{"a", "s", "w"} {
+					if (&Job{what: k}).wants(e) {
+						x := out[k]
+						x.Files++
+						x.Bytes += e.Size
+						for _, d := range b.Disks[:min(1, len(b.Disks))] {
+							if l := a.cfg.Disks[d]; l != nil && !contains(x.Disks, l.Label) {
+								x.Disks = append(x.Disks, l.Label)
+							}
+						}
+					}
+				}
+			}
+		}
+		return out, nil
 	})
 	api("folders", func(q *req) (any, error) {
 		a.mu.Lock()
@@ -399,6 +443,69 @@ func (a *App) handler(host string) http.Handler {
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].Rel < out[j].Rel })
 		return map[string]any{"folders": out, "skipped": ar.Skipped}, nil
+	})
+	api("estimate", func(q *req) (any, error) { return a.estimate(q.Rel) })
+	api("preset", func(q *req) (any, error) {
+		if q.Opt == nil || !q.Opt.valid() {
+			return nil, errors.New("잘못된 설정입니다")
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.cfg.Preset = q.Opt
+		return nil, a.saveCfg()
+	})
+	api("thumb", func(q *req) (any, error) {
+		if q.N < 0 || q.N > 9 {
+			return nil, errors.New("잘못된 요청입니다")
+		}
+		q.Action = "any"
+		return withArch(q, func(ar *Archive) error { ar.Thumb = q.N; return a.saveArchive(ar) })
+	})
+	api("history", func(*req) (any, error) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		out := []*Hist{}
+		for i := len(a.hist) - 1; i >= 0 && len(out) < 300; i-- {
+			out = append(out, a.hist[i])
+		}
+		return out, nil
+	})
+	api("pick", func(*req) (any, error) { return map[string]string{"path": pickFolder()}, nil })
+	api("prefs", func(q *req) (any, error) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		for k, v := range q.Prefs {
+			switch k {
+			case "auto":
+				a.cfg.AutoUpdate = v
+			case "notify":
+				a.cfg.NoNotify = !v
+			case "pause":
+				a.cfg.NoPause = !v
+			case "boot":
+				if err := setBoot(v); err != nil {
+					return nil, fmt.Errorf("설정하지 못했습니다: %w", err)
+				}
+				a.cfg.Boot = v
+			}
+		}
+		return nil, a.saveCfg()
+	})
+	api("update", func(q *req) (any, error) {
+		switch q.Action {
+		case "check":
+			go a.checkUpdate()
+		case "install":
+			go a.installUpdate()
+		case "stop":
+			a.mu.Lock()
+			a.upd.stop = true
+			if a.upd.State == "new" || a.upd.State == "fail" {
+				a.upd.State = "latest"
+			}
+			a.mu.Unlock()
+		}
+		return nil, nil
 	})
 	api("deletable", func(q *req) (any, error) { return a.deletePlan(q.ID) })
 	api("delete", func(q *req) (any, error) {
@@ -504,35 +611,19 @@ func (a *App) handler(host string) http.Handler {
 		}
 		return nil, errors.New("SID 디스크가 아닙니다")
 	})
+	api("openroot", func(*req) (any, error) {
+		a.mu.Lock()
+		p := a.cfg.Root
+		a.mu.Unlock()
+		openPath(p)
+		return nil, nil
+	})
 	api("open", func(q *req) (any, error) {
 		ar := a.arch(q.ID)
 		if ar == nil {
 			return nil, errors.New("보관 기록이 없습니다")
 		}
-		dir := filepath.Join(ar.Root, filepath.FromSlash(ar.Rel))
-		if q.Mode == "work" {
-			files, _, err := listFiles(ar.Root, ar.Rel)
-			if err != nil {
-				return nil, err
-			}
-			var best *Entry
-			for _, f := range files {
-				x := strings.ToLower(filepath.Ext(f.Rel))
-				if f.Kind == "work" && (x == ".max" || x == ".aep") && (best == nil || f.MTime > best.MTime) {
-					best = f
-				}
-			}
-			if best == nil {
-				return nil, errors.New("max 또는 AE 파일이 없습니다")
-			}
-			openPath(srcPath(ar, best))
-			return nil, nil
-		}
-		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
-			return nil, fmt.Errorf("폴더가 없습니다: %s", dir)
-		}
-		openPath(dir)
-		return nil, nil
+		return nil, openArchive(ar, q.Mode == "work")
 	})
 
 	// 다른 웹사이트가 이 프로그램에 접근하지 못하게 주소를 확인한다
@@ -543,4 +634,44 @@ func (a *App) handler(host string) http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func openArchive(ar *Archive, work bool) error {
+	dir := filepath.Join(ar.Root, filepath.FromSlash(ar.Rel))
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return fmt.Errorf("폴더가 없습니다: %s", dir)
+	}
+	if work {
+		files, _, err := listFiles(ar.Root, ar.Rel)
+		if err != nil {
+			return err
+		}
+		var best *Entry
+		for _, f := range files {
+			x := strings.ToLower(filepath.Ext(f.Rel))
+			if f.Kind == "work" && (x == ".max" || x == ".aep") && (best == nil || f.MTime > best.MTime) {
+				best = f
+			}
+		}
+		if best == nil {
+			return errors.New("max 또는 AE 파일이 없습니다")
+		}
+		openPath(srcPath(ar, best))
+		return nil
+	}
+	openPath(dir)
+	return nil
+}
+
+// openResult: 복원이 끝난 뒤 고른 동작
+func (a *App) openResult(j *Job) {
+	ar := a.arch(j.Arch)
+	switch {
+	case ar == nil:
+	case j.target != "":
+		openPath(j.target)
+	case j.fin == "o" && openArchive(ar, true) == nil:
+	default:
+		openArchive(ar, false)
+	}
 }

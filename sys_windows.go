@@ -111,3 +111,33 @@ func alert(msg string) {
 	m, _ := syscall.UTF16PtrFromString(msg)
 	pMsgBox.Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(t)), 0x30)
 }
+
+// setBoot: 윈도우를 켤 때 함께 실행(트레이에만)
+func setBoot(on bool) error {
+	const key = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+	args := []string{"delete", key, "/v", "SID Backup", "/f"}
+	if on {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		args = []string{"add", key, "/v", "SID Backup", "/t", "REG_SZ", "/d", `"` + exe + `" --tray`, "/f"}
+	}
+	c := exec.Command("reg", args...)
+	hideWindow(c)
+	if err := c.Run(); err != nil && on {
+		return err
+	}
+	return nil
+}
+
+// pickFolder: 윈도우 폴더 고르기 창
+func pickFolder() string {
+	c := exec.Command("powershell", "-NoProfile", "-STA", "-Command", `[Console]::OutputEncoding=[Text.Encoding]::UTF8;Add-Type -AssemblyName System.Windows.Forms;$f=New-Object System.Windows.Forms.Form -Property @{TopMost=$true};$d=New-Object System.Windows.Forms.FolderBrowserDialog;if($d.ShowDialog($f) -eq 'OK'){$d.SelectedPath}`)
+	c.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	o, err := c.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimPrefix(string(o), "\xEF\xBB\xBF"))
+}

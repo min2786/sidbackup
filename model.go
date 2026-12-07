@@ -45,6 +45,12 @@ type Config struct {
 	// PC 안에서 줄인 묶음을 두는 곳. 디스크 하나처럼 다룬다.
 	PCDisk string `json:"pcDisk,omitempty"`
 	PCDir  string `json:"pcDir,omitempty"`
+
+	AutoUpdate bool     `json:"autoUpdate,omitempty"`
+	NoNotify   bool     `json:"noNotify,omitempty"`
+	NoPause    bool     `json:"noPause,omitempty"` // 렌더할 때 멈추지 않기
+	Boot       bool     `json:"boot,omitempty"`
+	Preset     *Options `json:"preset,omitempty"` // 저장해 둔 상세 설정
 }
 
 type Entry struct {
@@ -70,6 +76,16 @@ type Bundle struct {
 	Disks []string  `json:"disks,omitempty"`
 	Files []*Entry  `json:"files"`
 	Metas []PngMeta `json:"metas,omitempty"`
+
+	// 폴더 그대로 저장한 묶음
+	Folder bool   `json:"folder,omitempty"`
+	Parts  []Part `json:"parts,omitempty"`
+}
+
+type Part struct {
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+	SHA  string `json:"sha"`
 }
 
 type Archive struct {
@@ -83,6 +99,18 @@ type Archive struct {
 	Note    string    `json:"note"`
 	Skipped []string  `json:"skipped,omitempty"`
 	Bundles []*Bundle `json:"bundles"`
+	Opt     *Options  `json:"opt,omitempty"`
+	Dir     string    `json:"dir,omitempty"` // 디스크 안 폴더 이름. 예전 기록은 ID
+	Thumb   int       `json:"thumb,omitempty"`
+
+	cache *archView
+}
+
+func (a *Archive) dir() string {
+	if a.Dir != "" {
+		return a.Dir
+	}
+	return a.ID
 }
 
 func (a *Archive) done() bool {
@@ -107,6 +135,10 @@ type App struct {
 	ffmpeg   string
 	lastPoll time.Time
 	token    string
+	est      map[string]*Estimate
+	hist     []*Hist
+	upd      Update
+	restart  func() error
 }
 
 func newID() string {
@@ -142,7 +174,7 @@ func writeJSON(path string, v any) error {
 }
 
 func newApp(dir string) (*App, error) {
-	a := &App{dir: dir, archives: map[string]*Archive{}, queue: make(chan *Job, 1000), lastPoll: time.Now()}
+	a := &App{dir: dir, archives: map[string]*Archive{}, queue: make(chan *Job, 1000), lastPoll: time.Now(), est: map[string]*Estimate{}}
 	a.ffmpeg = findFFmpeg()
 	b, err := os.ReadFile(filepath.Join(dir, "config.json"))
 	if err == nil {
@@ -173,6 +205,7 @@ func newApp(dir string) (*App, error) {
 		}
 		a.archives[ar.ID] = ar
 	}
+	a.loadHist()
 	go a.worker()
 	return a, nil
 }
@@ -187,7 +220,7 @@ func loadArchive(path string) (*Archive, error) {
 		return nil, err
 	}
 	// 외장 디스크에서 온 목록일 수 있으므로 경로를 모두 검사한다
-	if !safeName(ar.ID) || !filepath.IsAbs(ar.Root) || !(ar.Rel == "" || safeRel(ar.Rel)) {
+	if !safeName(ar.ID) || !filepath.IsAbs(ar.Root) || !(ar.Rel == "" || safeRel(ar.Rel)) || !(ar.Dir == "" || safeName(ar.Dir)) {
 		return nil, errors.New("잘못된 목록 파일")
 	}
 	for _, bd := range ar.Bundles {
@@ -195,7 +228,15 @@ func loadArchive(path string) (*Archive, error) {
 			return nil, errors.New("잘못된 목록 파일")
 		}
 		for _, e := range bd.Files {
+			if e != nil && bd.Folder && !safeRel(e.Member) {
+				return nil, errors.New("잘못된 목록 파일")
+			}
 			if e == nil || !safeRel(e.Rel) || e.Meta < 0 || (e.Method != "" && e.Method != "store" && e.Meta >= len(bd.Metas)) {
+				return nil, errors.New("잘못된 목록 파일")
+			}
+		}
+		for _, p := range bd.Parts {
+			if !safeRel(p.Name) {
 				return nil, errors.New("잘못된 목록 파일")
 			}
 		}
@@ -219,6 +260,7 @@ func safeRel(s string) bool {
 // 아래 save* 는 a.mu 를 잡은 상태에서 부른다.
 func (a *App) saveCfg() error { return writeJSON(filepath.Join(a.dir, "config.json"), &a.cfg) }
 func (a *App) saveArchive(ar *Archive) error {
+	ar.cache = nil
 	return writeJSON(filepath.Join(a.dir, "catalog", ar.ID+".json"), ar)
 }
 

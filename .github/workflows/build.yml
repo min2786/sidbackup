@@ -30,6 +30,18 @@ jobs:
         run: |
           go build -trimpath -ldflags "-s -w -H=windowsgui" -o "dist/SID Backup/SID Backup.exe" .
           cp README.md "dist/SID Backup/읽어주세요.txt"
+      - name: 켜지는지 확인
+        shell: pwsh
+        run: |
+          $env:SIDBACKUP_NOWINDOW = "1"; $env:SIDBACKUP_HOME = "$env:RUNNER_TEMP\sid"
+          $p = Start-Process "dist/SID Backup/SID Backup.exe" -PassThru
+          Start-Sleep 5
+          if ($p.HasExited) { throw "바로 꺼짐" }
+          $i = Get-Content "$env:SIDBACKUP_HOME\running.json" | ConvertFrom-Json
+          $s = Invoke-RestMethod -Method Post -Uri "http://$($i.Host)/api/state" -Headers @{ "X-Sid-Token" = $i.Token } -Body "{}"
+          if (-not $s.version -or -not $s.ffmpeg) { throw "상태 이상" }
+          "버전 $($s.version)"
+          Stop-Process -Id $p.Id
       - uses: actions/upload-artifact@v4
         with:
           name: SID-Backup-windows

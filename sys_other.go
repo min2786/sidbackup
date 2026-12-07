@@ -36,3 +36,8 @@ func renderRunning() bool                        { return false }
 func openWindow(url, dir string)                 { fmt.Println(url) }
 func openPath(p string)                          { fmt.Println("open", p) }
 func alert(msg string)                           { fmt.Println(msg) }
+func setBoot(bool) error                         { return nil }
+func pickFolder() string                         { return os.Getenv("SIDBACKUP_PICK") }
+func startTray([]byte, func(), func())           {}
+func stopTray()                                  {}
+func trayTip(string)                             {}

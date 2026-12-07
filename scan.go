@@ -67,7 +67,7 @@ func listFiles(root, rel string) (out []*Entry, warn []string, err error) {
 			return nil
 		}
 		name := d.Name()
-		if strings.HasPrefix(name, "_SID보관_") || strings.HasSuffix(name, ".sidtmp") || strings.EqualFold(name, "Thumbs.db") || strings.EqualFold(name, "desktop.ini") {
+		if strings.HasPrefix(name, "_SID보관_") || isListName(name) || strings.HasSuffix(name, ".sidtmp") || strings.EqualFold(name, "Thumbs.db") || strings.EqualFold(name, "desktop.ini") {
 			return nil
 		}
 		st, e := d.Info()
@@ -109,7 +109,9 @@ func classify(files []*Entry) {
 		}
 		if cache {
 			f.Kind = "cache"
-		} else if f.Kind == "image" && !tex {
+		} else if f.Kind == "image" && tex {
+			f.Kind = "texture"
+		} else if f.Kind == "image" {
 			// 렌더 시퀀스만 'render'. 단일 이미지는 텍스처일 수 있어 함부로 정리 대상으로 보지 않는다.
 			if k, _, ok := seqKey(f.Rel); ok && count[k] >= minSeq {
 				f.Kind = "render"
@@ -118,14 +120,14 @@ func classify(files []*Entry) {
 	}
 }
 
-type Suggest struct {
-	Rel    string `json:"rel"`
-	Mode   string `json:"mode"`
-	Rank   int    `json:"rank"`
-	Bytes  int64  `json:"bytes"`
-	Files  int    `json:"files"`
-	Days   int    `json:"days"`
-	Reason string `json:"reason"`
+type Project struct {
+	Rel     string `json:"rel"`
+	Bytes   int64  `json:"bytes"`
+	Free    int64  `json:"free"` // 작업파일을 남기고 정리하면 되찾는 용량
+	Files   int    `json:"files"`
+	Renders int    `json:"renders"`
+	Days    int    `json:"days"`
+	Old     bool   `json:"old"`
 }
 type Client struct {
 	Name  string           `json:"name"`
@@ -133,13 +135,13 @@ type Client struct {
 	Kinds map[string]int64 `json:"kinds"`
 }
 type ScanResult struct {
-	When    string    `json:"when"`
-	Bytes   int64     `json:"bytes"`
-	Files   int       `json:"files"`
-	Suggest []Suggest `json:"suggest"`
-	Clients []*Client `json:"clients"`
-	Warn    int       `json:"warn"`
-	dirs    map[string]*dirStat
+	When     string     `json:"when"`
+	Bytes    int64      `json:"bytes"`
+	Files    int        `json:"files"`
+	Projects []*Project `json:"projects"`
+	Clients  []*Client  `json:"clients"`
+	Warn     int        `json:"warn"`
+	dirs     map[string]*dirStat
 }
 type dirStat struct {
 	bytes int64
@@ -162,14 +164,8 @@ func buildScan(root string, cfg *Config, now time.Time) (*ScanResult, error) {
 		return nil, err
 	}
 	r := &ScanResult{When: now.Format("2006-01-02 15:04"), dirs: map[string]*dirStat{}, Files: len(files), Warn: len(warn)}
-	type agg struct {
-		render, cache, all       int64
-		nRender, nCache, nAll    int
-		lastRender, last, lastCa int64
-		video                    bool
-		days                     int
-	}
-	projs := map[string]*agg{}
+	last := map[string]int64{}
+	projs := map[string]*Project{}
 	clients := map[string]*Client{}
 	for _, f := range files {
 		r.Bytes += f.Size
@@ -204,58 +200,38 @@ func buildScan(root string, cfg *Config, now time.Time) (*ScanResult, error) {
 		if pr == "" {
 			continue
 		}
-		eff := cfg.effective(relDir(f.Rel))
 		g := projs[pr]
 		if g == nil {
-			g = &agg{days: cfg.effective(pr).Days}
+			g = &Project{Rel: pr}
 			projs[pr] = g
 		}
-		g.last = max(g.last, f.MTime)
-		if f.Kind == "video" {
-			g.video = true
-		}
-		if eff.Pinned {
+		last[pr] = max(last[pr], f.MTime)
+		if cfg.effective(relDir(f.Rel)).Pinned {
 			continue
 		}
-		g.all += f.Size
-		g.nAll++
-		switch f.Kind {
-		case "render":
-			g.render += f.Size
-			g.nRender++
-			g.lastRender = max(g.lastRender, f.MTime)
-		case "cache":
-			g.cache += f.Size
-			g.nCache++
-			g.lastCa = max(g.lastCa, f.MTime)
+		g.Bytes += f.Size
+		g.Files++
+		if f.Kind == "render" {
+			g.Renders++
+		}
+		if f.Kind != "work" && f.Kind != "texture" {
+			g.Free += f.Size
 		}
 	}
-	age := func(t int64) int { return int(now.Sub(time.Unix(0, t)).Hours() / 24) }
 	for rel, g := range projs {
-		if g.nAll == 0 {
+		if g.Files == 0 {
 			continue
 		}
-		if g.nCache > 0 && age(g.lastCa) >= 30 {
-			r.Suggest = append(r.Suggest, Suggest{rel, "cache", 1, g.cache, g.nCache, age(g.lastCa), "자동백업 파일이 30일 넘게 그대로입니다"})
-		}
-		if g.nRender > 0 && age(g.lastRender) >= g.days {
-			s := Suggest{rel, "render", 3, g.render, g.nRender, age(g.lastRender), "렌더 시퀀스가 " + fmt.Sprint(age(g.lastRender)) + "일째 그대로입니다"}
-			if g.video {
-				s.Rank = 2
-				s.Reason += ". 영상 파일이 함께 있습니다"
-			}
-			r.Suggest = append(r.Suggest, s)
-		}
-		if age(g.last) >= max(180, g.days) {
-			r.Suggest = append(r.Suggest, Suggest{rel, "all", 4, g.all, g.nAll, age(g.last), fmt.Sprintf("프로젝트 전체가 %d일째 그대로입니다", age(g.last))})
-		}
+		g.Days = max(0, int(now.Sub(time.Unix(0, last[rel])).Hours()/24))
+		g.Old = g.Days >= cfg.effective(rel).Days && g.Free > 0
+		r.Projects = append(r.Projects, g)
 	}
-	sort.Slice(r.Suggest, func(i, j int) bool {
-		a, b := r.Suggest[i], r.Suggest[j]
-		if a.Rank != b.Rank {
-			return a.Rank < b.Rank
+	sort.Slice(r.Projects, func(i, j int) bool {
+		a, b := r.Projects[i], r.Projects[j]
+		if a.Old != b.Old {
+			return a.Old
 		}
-		return a.Bytes > b.Bytes
+		return a.Free > b.Free
 	})
 	for _, c := range clients {
 		r.Clients = append(r.Clients, c)

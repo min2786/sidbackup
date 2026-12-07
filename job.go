@@ -43,7 +43,18 @@ type Job struct {
 	Pick   bool     `json:"pick"` // 디스크를 골라야 함
 	Report []string `json:"report"`
 
+	Disks []string `json:"disks"` // 복원에 필요한 디스크 순서
+	Cur   string   `json:"cur"`   // 지금 필요한 디스크
+	End   string   `json:"end"`   // 끝난 뒤 할 일
+
 	disk, prefix, target string
+	what, fin            string
+	picks                []string
+	from, to             int
+	keepMKV, skipDup     bool
+	files                int
+	start                time.Time
+	log                  []Pair
 	ctx                  context.Context
 	cancel               context.CancelFunc
 	lastCheck            time.Time
@@ -66,7 +77,7 @@ func (a *App) worker() {
 		if j.ctx.Err() != nil {
 			continue
 		}
-		a.set(j, func() { j.State = "running" })
+		a.set(j, func() { j.State, j.start = "running", time.Now(); j.step("시작") })
 		var err error
 		switch j.Type {
 		case "backup":
@@ -91,9 +102,20 @@ func (a *App) worker() {
 					j.Msg = "모두 끝났습니다"
 				}
 			}
+			j.step(j.Msg)
+			a.jobHist(j)
 			j.cancel()
 		})
+		if j.Type == "restore" && j.State == "done" && j.fin != "" {
+			a.openResult(j)
+		}
 		a.logf("[%s] %s %s: %s", j.Type, j.Title, j.State, j.Msg)
+	}
+}
+
+func (j *Job) step(msg string) { // a.mu 필요
+	if n := len(j.log); msg != "" && n < 300 && (n == 0 || j.log[n-1].V != msg) {
+		j.log = append(j.log, Pair{time.Now().Format("15:04"), msg})
 	}
 }
 
@@ -106,7 +128,10 @@ func (a *App) gate(j *Job) error {
 			return j.ctx.Err()
 		}
 		if time.Since(j.lastCheck) > 10*time.Second {
-			r := renderRunning()
+			a.mu.Lock()
+			off := a.cfg.NoPause
+			a.mu.Unlock()
+			r := !off && renderRunning()
 			j.lastCheck = time.Now()
 			a.set(j, func() { j.Auto = r })
 		}
@@ -303,7 +328,7 @@ func (a *App) label(id string) string {
 }
 
 func (a *App) wait(j *Job, msg string, pick bool) error {
-	a.set(j, func() { j.State, j.Msg, j.Pick = "waiting", msg, pick })
+	a.set(j, func() { j.State, j.Msg, j.Pick = "waiting", msg, pick; j.step(msg) })
 	select {
 	case <-j.ctx.Done():
 		return j.ctx.Err()
@@ -312,14 +337,14 @@ func (a *App) wait(j *Job, msg string, pick bool) error {
 	}
 }
 func (a *App) running(j *Job, msg string) {
-	a.set(j, func() { j.State, j.Msg, j.Pick = "running", msg, false })
+	a.set(j, func() { j.State, j.Msg, j.Pick = "running", msg, false; j.step(msg) })
 }
 
 // ── 백업 ─────────────────────────────
 
-func planBundles(cfg *Config, files []*Entry) []*Bundle {
+func planBundles(cfg *Config, files []*Entry, opt *Options) []*Bundle {
 	rank := func(e *Entry) int {
-		if e.Kind == "work" {
+		if e.Kind == "work" && (opt == nil || opt.Unit != "p") {
 			return 0
 		}
 		return 1
@@ -339,6 +364,9 @@ func planBundles(cfg *Config, files []*Entry) []*Bundle {
 	push := func() {
 		if cur != nil && len(cur.Files) > 0 {
 			cur.Name = fmt.Sprintf("bundle-%04d.zip", len(out)+1)
+			if opt != nil && opt.Form == "f" {
+				cur.Name, cur.Folder = "files", true
+			}
 			out = append(out, cur)
 		}
 		cur = &Bundle{}
@@ -351,7 +379,20 @@ func planBundles(cfg *Config, files []*Entry) []*Bundle {
 			k++
 		}
 		limit := int64(max(0.1, cfg.effective(relDir(files[i].Rel)).BundleGB) * 1e9)
-		if cur.Raw > 0 && (cur.Raw+total > limit || cur.Raw >= 1e9 || rank(cur.Files[0]) != rank(files[i])) {
+		seqMax, whole := int64(200e9), false
+		if opt != nil && opt.Form == "z" {
+			whole = opt.Unit == "p"
+			switch {
+			case opt.Split == "s":
+				limit = int64(opt.SplitGB * 1e9)
+				seqMax = limit
+			case opt.Split == "n":
+				limit = 1 << 60
+			case whole:
+				limit = 50e9
+			}
+		}
+		if !whole && cur.Raw > 0 && (cur.Raw+total > limit || cur.Raw >= 1e9 || rank(cur.Files[0]) != rank(files[i])) {
 			push()
 		}
 		unit := func(e *Entry) string {
@@ -362,7 +403,7 @@ func planBundles(cfg *Config, files []*Entry) []*Bundle {
 		}
 		for i < k { // 시퀀스는 한 묶음에 통째로(200GB 까지)
 			n, sz := i, int64(0)
-			for n < k && unit(files[n]) == unit(files[i]) && (n == i || sz+files[n].Size <= max(limit, 200e9)) {
+			for n < k && unit(files[n]) == unit(files[i]) && (n == i || sz+files[n].Size <= max(limit, seqMax)) {
 				sz += files[n].Size
 				n++
 			}
@@ -378,9 +419,12 @@ func planBundles(cfg *Config, files []*Entry) []*Bundle {
 	return out
 }
 
-func (a *App) createBackup(rel, mode, diskID string) (*Job, error) {
-	if !safeRel(rel) || (mode != "render" && mode != "cache" && mode != "all" && mode != "mkv") {
+func (a *App) createBackup(rel, mode, diskID string, opt *Options) (*Job, error) {
+	if !safeRel(rel) || (mode != "render" && mode != "cache" && mode != "all" && mode != "mkv") || (opt != nil && !opt.valid()) {
 		return nil, errors.New("잘못된 요청입니다")
+	}
+	if opt != nil && opt.Place == "c" {
+		mode = "mkv"
 	}
 	a.mu.Lock()
 	root := a.cfg.Root
@@ -412,6 +456,13 @@ func (a *App) createBackup(rel, mode, diskID string) (*Job, error) {
 		if eff.Pinned || (mode != "all" && f.Kind != mode) {
 			continue
 		}
+		if opt != nil {
+			if !opt.keeps(f.Kind) {
+				sel = append(sel, f)
+				total += f.Size
+			}
+			continue
+		}
 		sel = append(sel, f)
 		total += f.Size
 		copies = max(copies, eff.Copies)
@@ -422,12 +473,18 @@ func (a *App) createBackup(rel, mode, diskID string) (*Job, error) {
 	if len(sel) == 0 {
 		return nil, errors.New(rel + ": 백업할 파일이 없습니다(고정된 폴더는 건너뜁니다)")
 	}
-	ar := &Archive{ID: newID(), Title: rel, Root: root, Rel: rel, Mode: mode, Created: time.Now(), Copies: copies, Skipped: warn, Bundles: planBundles(&a.cfg, sel)}
+	ar := &Archive{ID: newID(), Title: rel, Root: root, Rel: rel, Mode: mode, Created: time.Now(), Copies: copies, Skipped: warn, Bundles: planBundles(&a.cfg, sel, opt), Opt: opt}
+	ar.Dir = niceDir(rel, ar.ID)
 	if err := a.saveArchive(ar); err != nil {
 		return nil, err
 	}
 	a.archives[ar.ID] = ar
-	return a.addJob(&Job{Type: "backup", Arch: ar.ID, Title: rel, disk: diskID, Total: total * 2}), nil
+	return a.addJob(&Job{Type: "backup", Arch: ar.ID, Title: rel, disk: diskID, Total: total * 2, End: func() string {
+		if opt != nil {
+			return opt.End
+		}
+		return ""
+	}()}), nil
 }
 
 func (a *App) arch(id string) *Archive { a.mu.Lock(); defer a.mu.Unlock(); return a.archives[id] }
@@ -496,7 +553,7 @@ func (a *App) runBackup(j *Job) error {
 	a.mu.Lock()
 	j.Report = append(j.Report, ar.Skipped...)
 	a.mu.Unlock()
-	a.makeThumb(ar)
+	a.makeThumbs(ar)
 	return nil
 }
 
@@ -513,12 +570,12 @@ func human(n uint64) string {
 
 func srcPath(ar *Archive, e *Entry) string { return filepath.Join(ar.Root, filepath.FromSlash(e.Rel)) }
 func bundlePath(mount string, ar *Archive, b *Bundle) string {
-	return filepath.Join(mount, "SIDBackup", ar.ID, b.Name)
+	return filepath.Join(mount, "SIDBackup", ar.dir(), b.Name)
 }
 
 func (a *App) writeBundle(j *Job, ar *Archive, idx int, mount, disk string) (err error) {
 	old := ar.Bundles[idx]
-	nb := &Bundle{Name: old.Name, Raw: old.Raw}
+	nb := &Bundle{Name: old.Name, Raw: old.Raw, Folder: old.Folder}
 	var skipped []string
 	skip := func(e *Entry, why any) { skipped = append(skipped, fmt.Sprintf("%s: %v", e.Rel, why)) }
 
@@ -536,6 +593,9 @@ func (a *App) writeBundle(j *Job, ar *Archive, idx int, mount, disk string) (err
 	var files []*Entry
 	for _, o := range old.Files {
 		e := &Entry{Rel: o.Rel, Kind: o.Kind, Method: "store", Member: "files/" + o.Rel}
+		if nb.Folder {
+			e.Member = o.Rel
+		}
 		st, err := os.Lstat(srcPath(ar, e))
 		if err != nil || !st.Mode().IsRegular() {
 			skip(e, "원본을 읽을 수 없습니다")
@@ -561,22 +621,32 @@ func (a *App) writeBundle(j *Job, ar *Archive, idx int, mount, disk string) (err
 		return err
 	}
 
-	// 3. ZIP 묶음
-	part := dst + ".part"
-	f, err := os.Create(part)
-	if err != nil {
-		return err
-	}
-	ok := false
-	defer func() {
-		if !ok {
-			f.Close()
-			os.Remove(part)
-		}
-	}()
+	// 3. 저장. ZIP 하나로 묶거나(기본), 폴더 그대로 둔다.
+	part, ok := dst+".part", nb.Folder
+	var f *os.File
+	var zw *zip.Writer
 	h := sha256.New()
-	zw := zip.NewWriter(io.MultiWriter(f, h))
+	if !nb.Folder {
+		if f, err = os.Create(part); err != nil {
+			return err
+		}
+		defer func() {
+			if !ok {
+				f.Close()
+				os.Remove(part)
+			}
+		}()
+		zw = zip.NewWriter(io.MultiWriter(f, h))
+	}
 	put := func(name string, mod time.Time, src io.Reader) (string, error) {
+		if nb.Folder {
+			p, err := a.putFile(j, dst, name, mod, src)
+			if err == nil {
+				nb.Parts = append(nb.Parts, p)
+				nb.Size += p.Size
+			}
+			return p.SHA, err
+		}
 		w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store, Modified: mod})
 		if err != nil {
 			return "", err
@@ -615,16 +685,16 @@ func (a *App) writeBundle(j *Job, ar *Archive, idx int, mount, disk string) (err
 		}
 	}
 	for _, m := range members {
-		s, err := os.Open(filepath.Join(tmp, m))
+		s, err := os.Open(filepath.Join(tmp, m.tmp))
 		if err != nil {
 			return err
 		}
-		got, err := put("_sid/"+m, time.Now(), ctlReader{a, j, s, false})
+		got, err := put(m.name, time.Now(), ctlReader{a, j, s, false})
 		s.Close()
 		if err != nil {
 			return err
 		}
-		want, err := a.hashFile(j, filepath.Join(tmp, m), false)
+		want, err := a.hashFile(j, filepath.Join(tmp, m.tmp), false)
 		if err != nil || want != got {
 			return errors.New("임시 파일이 손상되었습니다")
 		}
@@ -646,48 +716,50 @@ func (a *App) writeBundle(j *Job, ar *Archive, idx int, mount, disk string) (err
 			nb.Raw += e.Size
 		}
 	}
-	mb, err := json.Marshal(nb)
-	if err != nil {
-		return err
-	}
-	if _, err := put("_sid/manifest.json", time.Now(), strings.NewReader(string(mb))); err != nil {
-		return err
-	}
-	if err := zw.Close(); err != nil {
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	st, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	nb.Size = st.Size()
-	if err := f.Close(); err != nil {
-		return err
-	}
+	if !nb.Folder {
+		mb, err := json.Marshal(nb)
+		if err != nil {
+			return err
+		}
+		if _, err := put("_sid/manifest.json", time.Now(), strings.NewReader(string(mb))); err != nil {
+			return err
+		}
+		if err := zw.Close(); err != nil {
+			return err
+		}
+		if err := f.Sync(); err != nil {
+			return err
+		}
+		st, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		nb.Size = st.Size()
+		if err := f.Close(); err != nil {
+			return err
+		}
 
-	// 4. 디스크에서 다시 읽어 대조
-	nb.SHA = hex.EncodeToString(h.Sum(nil))
-	a.running(j, fmt.Sprintf("%s 디스크에서 다시 읽어 확인 중 (묶음 %d/%d)", a.label(disk), idx+1, len(ar.Bundles)))
-	got, err := a.hashDisk(j, part)
-	if err != nil {
-		return err
+		// 4. 디스크에서 다시 읽어 대조
+		nb.SHA = hex.EncodeToString(h.Sum(nil))
+		a.running(j, fmt.Sprintf("%s 디스크에서 다시 읽어 확인 중 (묶음 %d/%d)", a.label(disk), idx+1, len(ar.Bundles)))
+		got, err := a.hashDisk(j, part)
+		if err != nil {
+			return err
+		}
+		if got != nb.SHA {
+			return errors.New("저장한 내용이 원본과 다릅니다. 디스크 상태를 확인해 주세요")
+		}
+		if z, err := zip.OpenReader(part); err != nil {
+			return err
+		} else {
+			z.Close()
+		}
+		os.Remove(dst)
+		if err := os.Rename(part, dst); err != nil {
+			return err
+		}
+		ok = true
 	}
-	if got != nb.SHA {
-		return errors.New("저장한 내용이 원본과 다릅니다. 디스크 상태를 확인해 주세요")
-	}
-	if z, err := zip.OpenReader(part); err != nil {
-		return err
-	} else {
-		z.Close()
-	}
-	os.Remove(dst)
-	if err := os.Rename(part, dst); err != nil {
-		return err
-	}
-	ok = true
 	nb.Done, nb.Disks = true, []string{disk}
 
 	a.mu.Lock()
@@ -702,9 +774,70 @@ func (a *App) writeBundle(j *Job, ar *Archive, idx int, mount, disk string) (err
 	return writeJSON(filepath.Join(mount, ".sidbackup", "catalog", ar.ID+".json"), ar)
 }
 
-func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp string) (members []string, err error) {
+// putFile: 폴더 그대로 저장. 쓰고 나서 디스크에서 다시 읽어 확인한다.
+func (a *App) putFile(j *Job, dir, name string, mod time.Time, src io.Reader) (p Part, err error) {
+	dst := filepath.Join(dir, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return p, err
+	}
+	tmp := dst + ".part"
+	w, err := os.Create(tmp)
+	if err != nil {
+		return p, err
+	}
+	h := sha256.New()
+	n, err := io.CopyBuffer(io.MultiWriter(w, h), src, make([]byte, 1<<20))
+	if err == nil {
+		err = w.Sync()
+	}
+	if e := w.Close(); err == nil {
+		err = e
+	}
+	p = Part{Name: name, Size: n, SHA: hex.EncodeToString(h.Sum(nil))}
+	if err == nil {
+		var got string
+		if got, err = a.hashDisk(j, tmp); err == nil && got != p.SHA {
+			err = errors.New("저장한 내용이 원본과 다릅니다. 디스크 상태를 확인해 주세요")
+		}
+	}
+	if err == nil {
+		os.Chtimes(tmp, mod, mod)
+		err = os.Rename(tmp, dst)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return p, err
+}
+
+type member struct{ tmp, name string } // 임시 파일 이름, 묶음 안 이름
+
+func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp string) (members []member, err error) {
 	if a.ffmpeg == "" {
 		return nil, nil
+	}
+	used := map[string]bool{}
+	for _, e := range files {
+		used[strings.ToLower(e.Member)] = true
+	}
+	// 폴더 그대로 저장할 때는 알아보기 쉬운 이름으로 원래 폴더에 둔다
+	nameOf := func(tmpName, dir, nice string) string {
+		if !nb.Folder {
+			return "_sid/" + tmpName
+		}
+		for ext, n := filepath.Ext(tmpName), 0; ; n++ {
+			c := nice + ext
+			if n > 0 {
+				c = fmt.Sprintf("%s (%d)%s", nice, n, ext)
+			}
+			if dir != "" {
+				c = dir + "/" + c
+			}
+			if k := strings.ToLower(c); !used[k] {
+				used[k] = true
+				return c
+			}
+		}
 	}
 	metaIdx := map[string]int{}
 	metaOf := func(m *PngMeta) int {
@@ -743,8 +876,24 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 			continue
 		}
 		k, n, isSeq := seqKey(e.Rel)
+		isSeq = isSeq && e.Kind == "render"
+		how := "m"
+		if o := ar.Opt; o != nil {
+			if how = o.One; isSeq {
+				how = o.pick(m)
+			}
+			if md = "fast"; o.Eff == "m" {
+				md = "max"
+			}
+			if ar.Mode == "mkv" && how == "o" {
+				how = "x"
+			}
+			if how == "o" {
+				continue
+			}
+		}
 		c := cand{e, m, fmt.Sprint(k, "|", m.W, "x", m.H, "|", m.Color, "|", m.Depth), n, md}
-		if isSeq && seqMethod(m) != "" {
+		if isSeq && how == "m" && seqMethod(m) != "" {
 			seqs = append(seqs, c)
 		} else {
 			singles = append(singles, c)
@@ -814,9 +963,10 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 			singles = append(singles, run...)
 			continue
 		}
-		members = append(members, name)
+		mem := nameOf(name, relDir(run[0].e.Rel), seqName(run[0].e.Rel, run[len(run)-1].e.Rel))
+		members = append(members, member{name, mem})
 		for n, c := range run {
-			c.e.Method, c.e.Member, c.e.Frame, c.e.PixSHA, c.e.Meta = method, "_sid/"+name, n, pix[n], metaOf(metas[n])
+			c.e.Method, c.e.Member, c.e.Frame, c.e.PixSHA, c.e.Meta = method, mem, n, pix[n], metaOf(metas[n])
 			a.add(j, c.e.Size)
 		}
 	}
@@ -854,14 +1004,38 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 			os.Remove(path)
 			continue
 		}
-		members = append(members, name)
-		c.e.Method, c.e.Member, c.e.PixSHA, c.e.Meta = "jxl", "_sid/"+name, want, metaOf(m)
+		b := c.e.Rel[strings.LastIndexByte(c.e.Rel, '/')+1:]
+		mem := nameOf(name, relDir(c.e.Rel), strings.TrimSuffix(b, filepath.Ext(b)))
+		members = append(members, member{name, mem})
+		c.e.Method, c.e.Member, c.e.PixSHA, c.e.Meta = "jxl", mem, want, metaOf(m)
 		a.add(j, c.e.Size)
 	}
 	return members, nil
 }
 
 // ── 복원 ─────────────────────────────
+
+// wants: 복원 설정에서 고른 파일인지
+func (j *Job) wants(e *Entry) bool {
+	if !inPrefix(e.Rel, j.prefix) {
+		return false
+	}
+	switch j.what {
+	case "s":
+		_, n, _ := seqKey(e.Rel)
+		return e.Kind == "render" && (j.to == 0 || (n >= j.from && n <= j.to))
+	case "w":
+		return e.Kind == "work"
+	case "p":
+		for _, p := range j.picks {
+			if relDir(e.Rel) == p {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
 
 func inPrefix(rel, p string) bool { return p == "" || rel == p || strings.HasPrefix(rel, p+"/") }
 
@@ -890,16 +1064,35 @@ func (a *App) runRestore(j *Job) error {
 	for _, b := range ar.Bundles {
 		w := work{b: b}
 		for _, e := range b.Files {
-			if b.Done && inPrefix(e.Rel, j.prefix) && !already(filepath.Join(root, filepath.FromSlash(e.Rel)), e) {
+			if j.skipDup {
+				if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(e.Rel))); err == nil {
+					continue
+				}
+			}
+			if b.Done && j.wants(e) && !already(filepath.Join(root, filepath.FromSlash(e.Rel)), e) {
 				w.es = append(w.es, e)
 				total += e.Size
 			}
 		}
 		if len(w.es) > 0 {
 			ws = append(ws, w)
+			j.files += len(w.es)
 		}
 	}
-	a.set(j, func() { j.Total = total })
+	a.set(j, func() {
+		j.Total = total
+		for _, w := range ws {
+			if len(w.b.Disks) > 0 {
+				l := "모르는 디스크"
+				if d := a.cfg.Disks[w.b.Disks[0]]; d != nil {
+					l = d.Label
+				}
+				if !contains(j.Disks, l) {
+					j.Disks = append(j.Disks, l)
+				}
+			}
+		}
+	})
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return fmt.Errorf("복원할 폴더를 만들 수 없습니다: %w", err)
 	}
@@ -915,6 +1108,10 @@ func (a *App) runRestore(j *Job) error {
 	for n, w := range ws {
 		// 디스크 안내
 		var mount, disk string
+		if len(w.b.Disks) > 0 {
+			l := a.label(w.b.Disks[0])
+			a.set(j, func() { j.Cur = l })
+		}
 		for {
 			if mount, disk = a.mountOf(w.b.Disks...); mount != "" {
 				break
@@ -952,12 +1149,15 @@ func (a *App) runRestore(j *Job) error {
 	a.mu.Lock()
 	for _, b := range ar.Bundles {
 		for _, e := range b.Files {
-			if e.Deleted && root == ar.Root && inPrefix(e.Rel, j.prefix) && already(srcPath(ar, e), e) {
+			if e.Deleted && root == ar.Root && j.wants(e) && already(srcPath(ar, e), e) {
 				e.Deleted = false
 			}
 		}
 	}
 	err := a.saveArchive(ar)
+	if root == ar.Root {
+		a.writeList(ar)
+	}
 	a.mu.Unlock()
 	if fails == 0 && j.prefix == "" && root == ar.Root {
 		os.Remove(notePath(ar))
@@ -976,26 +1176,36 @@ func countFiles[T any](ws []T, f func(T) int) (n int) {
 }
 
 func (a *App) restoreBundle(j *Job, b *Bundle, es []*Entry, path, root string, fail func(*Entry, error)) error {
-	z, err := zip.OpenReader(path)
-	if err != nil {
-		return fmt.Errorf("묶음 파일을 열 수 없습니다: %w", err)
+	open := func(name string) (io.ReadCloser, error) {
+		r, err := os.Open(filepath.Join(path, filepath.FromSlash(name)))
+		if err != nil {
+			return nil, errors.New("묶음 안에 없습니다")
+		}
+		return r, nil
 	}
-	defer z.Close()
-	idx := map[string]*zip.File{}
-	for _, f := range z.File {
-		idx[f.Name] = f
+	if !b.Folder {
+		z, err := zip.OpenReader(path)
+		if err != nil {
+			return fmt.Errorf("묶음 파일을 열 수 없습니다: %w", err)
+		}
+		defer z.Close()
+		idx := map[string]*zip.File{}
+		for _, f := range z.File {
+			idx[f.Name] = f
+		}
+		open = func(name string) (io.ReadCloser, error) {
+			if idx[name] == nil {
+				return nil, errors.New("묶음 안에 없습니다")
+			}
+			return idx[name].Open()
+		}
 	}
 	groups := map[string][]*Entry{}
 	var order []string
 	for _, e := range es {
 		if e.Method == "store" {
-			zf := idx[e.Member]
-			if zf == nil {
-				fail(e, errors.New("묶음 안에 없습니다"))
-				continue
-			}
 			err := placeFile(root, e, func(w io.Writer, _ string) error {
-				r, err := zf.Open()
+				r, err := open(e.Member)
 				if err != nil {
 					return err
 				}
@@ -1028,6 +1238,38 @@ func (a *App) restoreBundle(j *Job, b *Bundle, es []*Entry, path, root string, f
 	if a.ffmpeg == "" {
 		return errors.New("ffmpeg 파일이 없어 압축을 풀 수 없습니다")
 	}
+	if j.keepMKV { // 시퀀스를 풀지 않고 영상째 꺼낸다
+		rest := order[:0]
+		for _, mem := range order {
+			g := groups[mem]
+			if g[0].Method == "jxl" {
+				rest = append(rest, mem)
+				continue
+			}
+			out := &Entry{Rel: seqName(g[0].Rel, g[len(g)-1].Rel) + ".mkv", MTime: g[0].MTime}
+			if d := relDir(g[0].Rel); d != "" {
+				out.Rel = d + "/" + out.Rel
+			}
+			err := placeFile(root, out, func(w io.Writer, _ string) error {
+				r, err := open(mem)
+				if err != nil {
+					return err
+				}
+				defer r.Close()
+				_, err = io.CopyBuffer(struct{ io.Writer }{w}, ctlReader{a, j, r, true}, make([]byte, 1<<20))
+				return err
+			}, nil)
+			if j.ctx.Err() != nil {
+				return j.ctx.Err()
+			}
+			if err != nil {
+				fail(out, err)
+			}
+		}
+		if order = rest; len(order) == 0 {
+			return nil
+		}
+	}
 	tmp, err := os.MkdirTemp("", "sidbackup")
 	if err != nil {
 		return err
@@ -1052,11 +1294,7 @@ func (a *App) restoreBundle(j *Job, b *Bundle, es []*Entry, path, root string, f
 		file := filepath.Join(tmp, "x"+filepath.Ext(mem))
 		finished := map[*Entry]bool{}
 		err := func() error {
-			zf := idx[mem]
-			if zf == nil {
-				return errors.New("묶음 안에 없습니다")
-			}
-			if err := extract(zf, file); err != nil {
+			if err := extract(open, mem, file); err != nil {
 				return err
 			}
 			return a.decodeRaw(j.ctx, file, coded(g[0].Method, m0), frames, func(_ int, buf []byte) error {
@@ -1102,8 +1340,8 @@ func (a *App) restoreBundle(j *Job, b *Bundle, es []*Entry, path, root string, f
 	return nil
 }
 
-func extract(zf *zip.File, dst string) error {
-	r, err := zf.Open()
+func extract(open func(string) (io.ReadCloser, error), name, dst string) error {
+	r, err := open(name)
 	if err != nil {
 		return err
 	}
@@ -1178,6 +1416,9 @@ func (a *App) runCopy(j *Job) error {
 	}
 	a.set(j, func() { j.Total = total })
 	for _, b := range ar.Bundles {
+		if b.Folder {
+			return errors.New("폴더 그대로 저장한 백업은 사본을 만들 수 없습니다")
+		}
 		if !b.Done || contains(b.Disks, j.disk) {
 			a.add(j, b.Size)
 			continue
@@ -1262,6 +1503,7 @@ func contains(s []string, v string) bool {
 type DeletePlan struct {
 	Files  int            `json:"files"`
 	Bytes  int64          `json:"bytes"`
+	Work   int            `json:"work"` // 그중 작업파일과 텍스처
 	Keep   map[string]int `json:"keep"` // 남기는 이유별 개수
 	Sample []string       `json:"sample"`
 	Token  string         `json:"token"`
@@ -1294,7 +1536,7 @@ func (a *App) deletePlan(id string) (*DeletePlan, error) {
 			why = "백업 디스크가 꽂혀 있지 않음"
 			for _, m := range ms {
 				if m.Disk != "" && contains(b.Disks, m.Disk) {
-					if st, err := os.Stat(bundlePath(m.Path, ar, b)); err == nil && st.Size() == b.Size {
+					if stored(bundlePath(m.Path, ar, b), b) {
 						why = ""
 					} else {
 						why = "디스크에서 묶음 파일을 찾을 수 없음"
@@ -1315,7 +1557,7 @@ func (a *App) deletePlan(id string) (*DeletePlan, error) {
 			case w != "":
 			case a.cfg.effective(relDir(e.Rel)).Pinned:
 				w = "고정한 폴더"
-			case e.Kind != "render" && e.Kind != "cache":
+			case ar.Opt == nil && e.Kind != "render" && e.Kind != "cache":
 				w = "작업파일, 텍스처 등은 안전을 위해 PC에 남김"
 			case !st.Mode().IsRegular() || st.Size() != e.Size || st.ModTime().UnixNano() != e.MTime:
 				w = "백업한 뒤에 바뀐 파일"
@@ -1326,6 +1568,9 @@ func (a *App) deletePlan(id string) (*DeletePlan, error) {
 			}
 			p.Files++
 			p.Bytes += e.Size
+			if e.Kind == "work" || e.Kind == "texture" {
+				p.Work++
+			}
 			p.list = append(p.list, e)
 			if len(p.Sample) < 200 {
 				p.Sample = append(p.Sample, e.Rel)
@@ -1335,6 +1580,20 @@ func (a *App) deletePlan(id string) (*DeletePlan, error) {
 	}
 	p.Token = hex.EncodeToString(h.Sum(nil))
 	return p, nil
+}
+
+// stored: 묶음이 디스크에 온전히 있는지
+func stored(path string, b *Bundle) bool {
+	if !b.Folder {
+		st, err := os.Stat(path)
+		return err == nil && st.Size() == b.Size
+	}
+	for _, p := range b.Parts {
+		if st, err := os.Stat(filepath.Join(path, filepath.FromSlash(p.Name))); err != nil || st.Size() != p.Size {
+			return false
+		}
+	}
+	return true
 }
 
 func notePath(ar *Archive) string {
@@ -1353,7 +1612,6 @@ func (a *App) deleteFiles(id, token string) (int, int64, error) {
 	defer a.mu.Unlock()
 	ar := a.archives[id]
 	n, bytes := 0, int64(0)
-	var labels []string
 	for _, e := range p.list {
 		path := srcPath(ar, e)
 		st, err := os.Lstat(path)
@@ -1369,15 +1627,9 @@ func (a *App) deleteFiles(id, token string) (int, int64, error) {
 		bytes += e.Size
 		a.logf("삭제 %s", path)
 	}
-	for _, b := range ar.Bundles {
-		for _, d := range b.Disks {
-			if k := a.cfg.Disks[d]; k != nil && !contains(labels, k.Label) {
-				labels = append(labels, k.Label)
-			}
-		}
-	}
-	msg := fmt.Sprintf("\xEF\xBB\xBFSID Backup 보관 안내\r\n\r\n이 폴더의 파일 %d개를 SID Backup으로 보관했습니다.\r\n위치: %s\r\n보관한 날: %s\r\n\r\nSID Backup의 보관함에서 \"%s\"를 찾아 복원하세요.\r\n",
-		n, strings.Join(labels, ", "), ar.Created.Format("2006-01-02"), ar.Title)
-	os.WriteFile(notePath(ar), []byte(msg), 0o644)
+	a.writeList(ar)
+	a.addHist(&Hist{Kind: "delete", Arch: id, Title: ar.Title, At: time.Now(), State: "done", Sum: "PC에서 " + human(uint64(bytes)) + "를 확보했습니다",
+		Rows: []Pair{{"삭제한 파일", fmt.Sprintf("%d개, %s", n, human(uint64(bytes)))}, {"백업 위치", strings.Join(a.view(ar).Disks, ", ")}, {"보관 목록", listName}},
+		Log:  []Pair{{time.Now().Format("15:04"), "사용자가 목록을 확인하고 승인함"}}})
 	return n, bytes, a.saveArchive(ar)
 }

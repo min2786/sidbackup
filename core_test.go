@@ -74,7 +74,7 @@ type snap struct {
 func snapshot(t *testing.T, root string) map[string]snap {
 	out := map[string]snap{}
 	filepath.Walk(root, func(p string, st os.FileInfo, err error) error {
-		if err != nil || st.IsDir() || strings.Contains(p, "_SID보관_") {
+		if err != nil || st.IsDir() || strings.Contains(p, "_SID보관_") || strings.Contains(p, pcFolder) {
 			return nil
 		}
 		r, _ := filepath.Rel(root, p)
@@ -167,6 +167,11 @@ func same(t *testing.T, want, got map[string]snap) {
 	if len(want) != len(got) {
 		t.Errorf("파일 수 %d != %d", len(want), len(got))
 	}
+	for k := range got {
+		if _, ok := want[k]; !ok {
+			t.Error("원래 없던 파일", k)
+		}
+	}
 	for k, w := range want {
 		if got[k] != w {
 			t.Errorf("다름 %s\n원본 %+v\n복원 %+v", k, w, got[k])
@@ -182,7 +187,7 @@ func TestFullCycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, err := a.createBackup("거래처 A/001_제품_260101", "all", e)
+	j, err := a.createBackup("거래처 A/001_제품_260101", "all", e, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +320,7 @@ func TestMultiDisk(t *testing.T) {
 	}
 	defer func() { testSpace = nil }()
 	e, _ := a.register(drv[0])
-	j, err := a.createBackup("B/p", "all", e)
+	j, err := a.createBackup("B/p", "all", e, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +360,7 @@ func TestCorruption(t *testing.T) {
 	fill(t, root)
 	before := snapshot(t, root)
 	e, _ := a.register(drv[0])
-	j, err := a.createBackup("거래처 A/001_제품_260101", "all", e)
+	j, err := a.createBackup("거래처 A/001_제품_260101", "all", e, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +395,7 @@ func TestCancelAndContinue(t *testing.T) {
 	fill(t, root)
 	before := snapshot(t, root)
 	e, _ := a.register(drv[0])
-	j, _ := a.createBackup("거래처 A/001_제품_260101", "all", e)
+	j, _ := a.createBackup("거래처 A/001_제품_260101", "all", e, nil)
 	time.Sleep(700 * time.Millisecond)
 	j.cancel()
 	wait(t, a, j, "canceled", "done")
@@ -430,7 +435,7 @@ func TestShrinkOnPC(t *testing.T) {
 	a, root, _ := setup(t)
 	fill(t, root)
 	before := snapshot(t, root)
-	j, err := a.createBackup("거래처 A/001_제품_260101", "mkv", "")
+	j, err := a.createBackup("거래처 A/001_제품_260101", "mkv", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,4 +475,180 @@ func TestShrinkOnPC(t *testing.T) {
 		}
 	}
 	same(t, before, got)
+}
+
+func opt(f func(*Options)) *Options { o := stdOptions(); f(o); return o }
+
+// 상세 설정 조합마다 백업, 승인 삭제, 복원이 원본과 같은지 본다.
+func TestOptions(t *testing.T) {
+	cases := map[string]*Options{
+		"표준":         stdOptions(),
+		"모두 폴더 그대로":  opt(func(o *Options) { o.Scope, o.Form = "a", "f" }),
+		"원본 그대로 폴더":  opt(func(o *Options) { o.Scope, o.Form, o.Seq, o.Alp, o.Dep, o.One = "a", "f", "o", "o", "o", "o" }),
+		"JXL 하나로":    opt(func(o *Options) { o.Scope, o.Unit, o.Split, o.Seq, o.Alp, o.Dep = "a", "p", "n", "x", "x", "x" }),
+		"작게 나누기":     opt(func(o *Options) { o.Split, o.SplitGB = "s", .1 }),
+		"이 PC에서 줄이기": opt(func(o *Options) { o.Place = "c" }),
+	}
+	for name, o := range cases {
+		t.Run(name, func(t *testing.T) {
+			a, root, drv := setup(t)
+			fill(t, root)
+			before := snapshot(t, root)
+			e, _ := a.register(drv[0])
+			j, err := a.createBackup("거래처 A/001_제품_260101", "all", e, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wait(t, a, j, "done")
+			ar := a.arch(j.Arch)
+			if len(ar.Skipped) > 0 {
+				t.Fatal(ar.Skipped)
+			}
+			meth := map[string]int{}
+			for _, b := range ar.Bundles {
+				if b.Folder != (o.Form == "f") {
+					t.Error("저장 형태가 다름")
+				}
+				for _, f := range b.Files {
+					meth[f.Method]++
+					if o.keeps(f.Kind) {
+						t.Error("남길 파일이 백업됨", f.Rel)
+					}
+				}
+			}
+			if o.Seq == "o" && meth["store"] != len(before) || o.Seq == "x" && (meth["jxl"] < 50 || meth["mkv"] > 0) || o.Seq == "m" && meth["mkv"] != 29 {
+				t.Error("압축 방식이 설정과 다름", meth)
+			}
+			same(t, before, snapshot(t, root))
+			p, err := a.deletePlan(ar.ID)
+			if err != nil || p.Files == 0 {
+				t.Fatal(p, err)
+			}
+			if _, _, err := a.deleteFiles(ar.ID, p.Token); err != nil {
+				t.Fatal(err)
+			}
+			base := filepath.Join(root, "거래처 A", "001_제품_260101")
+			for _, f := range []string{"scene.max", "maps/tex_0001.jpg"} {
+				if _, err := os.Stat(filepath.Join(base, f)); (err == nil) != (o.Scope == "w") {
+					t.Error("작업파일 처리가 다름", f, err)
+				}
+			}
+			if st, err := os.Stat(filepath.Join(base, "render")); err != nil || !st.IsDir() {
+				t.Error("빈 폴더가 남아야 함")
+			}
+			list, err := os.ReadFile(filepath.Join(base, listName))
+			if err != nil || !strings.Contains(string(list), "-render\r\n  |- ") || !strings.Contains(string(list), "씬_0000.png ~ 씬_0029.png (29개)") {
+				t.Errorf("보관목록 %v\n%s", err, list)
+			}
+			a.mu.Lock()
+			r := a.addJob(&Job{Type: "restore", Arch: ar.ID, what: "a"})
+			a.mu.Unlock()
+			wait(t, a, r, "done")
+			got := snapshot(t, root)
+			for f := range got {
+				if strings.HasPrefix(f, pcFolder) {
+					delete(got, f)
+				}
+			}
+			same(t, before, got) // 보관목록.txt 도 사라져야 같아진다
+			if len(a.hist) != 3 || a.hist[2].Kind != "restore" || a.hist[0].State != "done" {
+				t.Error("이력", len(a.hist))
+			}
+		})
+	}
+}
+
+func TestRestoreChoices(t *testing.T) {
+	a, root, drv := setup(t)
+	fill(t, root)
+	e, _ := a.register(drv[0])
+	j, err := a.createBackup("거래처 A/001_제품_260101", "all", e, opt(func(o *Options) { o.Scope = "a" }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait(t, a, j, "done")
+	run := func(x *Job) []string {
+		dst := t.TempDir()
+		x.Type, x.Arch, x.target = "restore", j.Arch, dst
+		a.mu.Lock()
+		a.addJob(x)
+		a.mu.Unlock()
+		wait(t, a, x, "done")
+		var l []string
+		for k := range snapshot(t, dst) {
+			l = append(l, strings.TrimPrefix(k, "거래처 A/001_제품_260101/"))
+		}
+		return l
+	}
+	if l := run(&Job{what: "w"}); len(l) != 1 || l[0] != "scene.max" {
+		t.Error("작업파일만", l)
+	}
+	if l := run(&Job{what: "s"}); len(l) != 59 {
+		t.Error("시퀀스만", len(l))
+	}
+	if l := run(&Job{what: "s", from: 3, to: 5}); len(l) != 12 {
+		t.Error("프레임 구간", l)
+	}
+	if l := run(&Job{what: "p", picks: []string{"거래처 A/001_제품_260101/maps"}}); len(l) != 1 {
+		t.Error("직접 고르기", l)
+	}
+	l := run(&Job{what: "s", keepMKV: true})
+	for _, f := range l {
+		if !strings.HasSuffix(f, ".mkv") {
+			t.Error("MKV 그대로", f)
+		}
+	}
+	if len(l) != 4 {
+		t.Error("MKV 수", l)
+	}
+	// 다른 폴더에 복원할 때 이미 있는 파일은 건너뛰기
+	dst := t.TempDir()
+	p := filepath.Join(dst, "거래처 A", "001_제품_260101", "scene.max")
+	put(t, p, []byte("다른 내용"), 5)
+	x := &Job{Type: "restore", Arch: j.Arch, target: dst, what: "w", skipDup: true}
+	a.mu.Lock()
+	a.addJob(x)
+	a.mu.Unlock()
+	wait(t, a, x, "done")
+	if b, _ := os.ReadFile(p); string(b) != "다른 내용" {
+		t.Error("건너뛰어야 할 파일을 바꿈")
+	}
+}
+
+func TestEstimateAndThumb(t *testing.T) {
+	a, root, _ := setup(t)
+	fill(t, root)
+	for i := 0; ; i++ {
+		e, err := a.estimate("거래처 A/001_제품_260101")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.Ready {
+			if x := e.Types; x["seq"].Files != 29 || x["alp"].Files != 10 || x["dep"].Files != 20 || x["wrk"].Files != 2 || x["seq"].M <= 0 || x["seq"].M >= .9 || x["one"].X <= 0 {
+				b, _ := json.Marshal(e)
+				t.Error(string(b))
+			}
+			break
+		}
+		if i > 300 {
+			t.Fatal("시간 초과")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if st, err := os.Stat(a.projThumb("거래처 A/001_제품_260101")); err != nil || st.Size() < 500 {
+		t.Error("썸네일", err)
+	}
+}
+
+func TestUpdate(t *testing.T) {
+	if !newer("0.10.0", "0.9.9") || newer("0.2.0", "0.2.0") || newer("0.1.9", "0.2.0") {
+		t.Error("버전 비교")
+	}
+	js := `[{"tag_name":"v9.0.0","assets":[{"name":"SID-Backup.exe","digest":"sha256:ab","browser_download_url":"https://evil.example/SID-Backup.exe","size":1}]},
+	{"tag_name":"v8.0.0","assets":[{"name":"SID-Backup.exe","digest":null,"browser_download_url":"` + updPath + `v8/SID-Backup.exe","size":1}]},
+	{"tag_name":"v7.0.0","body":"x","assets":[{"name":"SID-Backup.exe","digest":"sha256:ab","browser_download_url":"` + updPath + `v7/SID-Backup.exe","size":1}]}]`
+	l, err := parseReleases(strings.NewReader(js))
+	if err != nil || len(l) != 1 || l[0].Version != "7.0.0" || l[0].digest != "ab" {
+		t.Error("출처나 지문이 확인되지 않은 파일을 받음", l, err)
+	}
 }
