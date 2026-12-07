@@ -1,0 +1,32 @@
+# 배포: GitHub Actions 탭에서 사람이 Run workflow를 눌렀을 때만 실행한다.
+name: 배포
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/build.yml
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: got
+      - name: 배포 등록
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver=$(sed -n 's/^const version = "\([0-9.]*\)"$/\1/p' server.go)
+          test -n "$ver"
+          if gh release view "v$ver" >/dev/null 2>&1; then
+            echo "::error::$ver 버전은 이미 배포했습니다. 버전 숫자를 올려 주세요."; exit 1
+          fi
+          cp "got/SID-Backup-windows/SID Backup/SID Backup.exe" SID-Backup.exe
+          gh release create "v$ver" "got/SID-Backup-Setup/SID-Backup-Setup-$ver.exe" SID-Backup.exe \
+            --target "$GITHUB_SHA" --title "SID Backup $ver" --notes-file RELEASE.md
