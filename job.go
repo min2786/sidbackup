@@ -46,6 +46,8 @@ type Job struct {
 	Disks []string `json:"disks"` // 복원에 필요한 디스크 순서
 	Cur   string   `json:"cur"`   // 지금 필요한 디스크
 	End   string   `json:"end"`   // 끝난 뒤 할 일
+	Root  string   `json:"root"`
+	Fin   string   `json:"fin"` // 복원한 뒤 열 것
 
 	Scenes []*Scene `json:"scenes,omitempty"` // 용량 줄이기: 씬별 상태
 	Frame  int      `json:"frame"`
@@ -53,7 +55,7 @@ type Job struct {
 	Check  bool     `json:"check"` // 원본과 같은지 확인하는 중
 
 	disk, prefix, target string
-	what, fin            string
+	what                 string
 	picks                []string
 	from, to             int
 	keepMKV, skipDup     bool
@@ -72,6 +74,9 @@ func (j *Job) active() bool {
 
 func (a *App) addJob(j *Job) *Job { // a.mu 필요
 	j.ID, j.State, j.Report = newID(), "queued", []string{}
+	if ar := a.archives[j.Arch]; ar != nil {
+		j.Root = ar.Root
+	}
 	j.ctx, j.cancel = context.WithCancel(context.Background())
 	a.jobs = append(a.jobs, j)
 	a.queue <- j
@@ -114,7 +119,7 @@ func (a *App) worker() {
 			a.jobHist(j)
 			j.cancel()
 		})
-		if j.Type == "restore" && j.State == "done" && j.fin != "" {
+		if j.Type == "restore" && j.State == "done" && j.Fin != "" {
 			a.openResult(j)
 		}
 		a.logf("[%s] %s %s: %s", j.Type, j.Title, j.State, j.Msg)
@@ -427,17 +432,14 @@ func planBundles(cfg *Config, files []*Entry, opt *Options) []*Bundle {
 	return out
 }
 
-func (a *App) createBackup(rel, mode, diskID string, opt *Options) (*Job, error) {
+func (a *App) createBackup(root, rel, mode, diskID string, opt *Options) (*Job, error) {
 	if !safeRel(rel) || (mode != "render" && mode != "cache" && mode != "all" && mode != "mkv") || (opt != nil && !opt.valid()) {
 		return nil, errors.New("잘못된 요청입니다")
 	}
 	if opt != nil && opt.Place == "c" {
-		j, _, err := a.createShrink(rel, opt)
+		j, _, err := a.createShrink(root, rel, opt)
 		return j, err
 	}
-	a.mu.Lock()
-	root := a.cfg.Root
-	a.mu.Unlock()
 	files, warn, err := listFiles(root, rel)
 	if err != nil {
 		return nil, err
@@ -453,7 +455,7 @@ func (a *App) createBackup(rel, mode, diskID string, opt *Options) (*Job, error)
 	var total int64
 	copies := 1
 	for _, f := range files {
-		eff := a.cfg.effective(relDir(f.Rel))
+		eff := a.cfg.at(root).effective(relDir(f.Rel))
 		if mode == "mkv" {
 			if eff.Pinned || f.Kind != "render" || !strings.EqualFold(filepath.Ext(f.Rel), ".png") {
 				continue
@@ -482,7 +484,7 @@ func (a *App) createBackup(rel, mode, diskID string, opt *Options) (*Job, error)
 	if len(sel) == 0 {
 		return nil, errors.New(rel + ": 백업할 파일이 없습니다(고정된 폴더는 건너뜁니다)")
 	}
-	ar := &Archive{ID: newID(), Title: rel, Root: root, Rel: rel, Mode: mode, Created: time.Now(), Copies: copies, Skipped: warn, Bundles: planBundles(&a.cfg, sel, opt), Opt: opt}
+	ar := &Archive{ID: newID(), Title: rel, Root: root, Rel: rel, Mode: mode, Created: time.Now(), Copies: copies, Skipped: warn, Bundles: planBundles(a.cfg.at(root), sel, opt), Opt: opt}
 	ar.Dir = niceDir(rel, ar.ID)
 	if err := a.saveArchive(ar); err != nil {
 		return nil, err
@@ -526,6 +528,12 @@ func (a *App) runBackup(j *Job) error {
 				continue
 			case mount == "":
 				if err := a.wait(j, lastErr+a.label(disk)+" 디스크를 넣어주세요. 다른 디스크를 쓰려면 아래에서 고르세요", true); err != nil {
+					return err
+				}
+				continue
+			}
+			if testMounts == nil && sameVolume(mount, ar.Root) {
+				if err := a.wait(j, "백업할 폴더가 있는 디스크입니다. 다른 디스크를 선택해 주세요", true); err != nil {
 					return err
 				}
 				continue
@@ -875,7 +883,7 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 			continue
 		}
 		a.mu.Lock()
-		md := a.cfg.effective(relDir(e.Rel)).Compress
+		md := a.cfg.at(ar.Root).effective(relDir(e.Rel)).Compress
 		a.mu.Unlock()
 		if md == "none" && ar.Mode == "mkv" {
 			md = "fast"
@@ -1597,7 +1605,7 @@ func (a *App) deletePlan(id string) (*DeletePlan, error) {
 			w := why
 			switch {
 			case w != "":
-			case a.cfg.effective(relDir(e.Rel)).Pinned:
+			case a.cfg.at(ar.Root).effective(relDir(e.Rel)).Pinned:
 				w = "고정한 폴더"
 			case ar.Opt == nil && e.Kind != "render" && e.Kind != "cache":
 				w = "작업파일, 텍스처 등은 안전을 위해 PC에 남김"

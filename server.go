@@ -18,7 +18,7 @@ import (
 //go:embed ui
 var uiFS embed.FS
 
-const version = "0.4.1"
+const version = "0.5.0"
 
 type archView struct {
 	ID      string           `json:"id"`
@@ -84,13 +84,13 @@ func (a *App) view(ar *Archive) archView { // a.mu 필요
 }
 
 type req struct {
-	ID, Rel, Mode, Drive, Path, Action, Token, Prefix, Target, Note, Q string
-	What, Fmt, Dup, Fin                                                string
-	Picks                                                              []string
-	From, To, N                                                        int
-	Items                                                              []struct {
-		Rel, Mode string
-		Opt       *Options
+	ID, Root, Rel, Mode, Drive, Path, Action, Token, Prefix, Target, Note, Q string
+	What, Fmt, Dup, Fin                                                      string
+	Picks                                                                    []string
+	From, To, N                                                              int
+	Items                                                                    []struct {
+		Root, Rel, Mode string
+		Opt             *Options
 	}
 	Opt      *Options
 	Drop     bool
@@ -169,7 +169,22 @@ func (a *App) handler(host string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		p := a.projThumb(rel)
+		root := r.URL.Query().Get("root")
+		if root == "" { // 이력처럼 위치를 모르면 있는 곳을 찾는다
+			a.mu.Lock()
+			for _, l := range a.locs() {
+				if root == "" && exists(filepath.Join(l.Root, filepath.FromSlash(rel))) {
+					root = l.Root
+				}
+			}
+			a.mu.Unlock()
+		}
+		root, err := a.where(root, rel)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		p := a.projThumb(root, rel)
 		if st, err := os.Stat(p); p == "" || err != nil || st.Size() == 0 {
 			http.NotFound(w, r)
 			return
@@ -207,19 +222,16 @@ func (a *App) handler(host string) http.Handler {
 			ms = []Mount{}
 		}
 		return map[string]any{"root": a.cfg.Root, "free": free, "total": total, "mounts": ms, "disks": disks, "jobs": append([]*Job{}, a.jobs...),
-			"archives": ar, "scanning": a.scanning, "scanErr": a.scanErr, "scan": a.scan, "ffmpeg": a.ffmpeg != "", "version": version,
+			"archives": ar, "scanning": a.scanning, "scanErr": a.scanErr, "scan": a.scan, "scanN": a.scanN, "ffmpeg": a.ffmpeg != "", "version": version,
 			"upd": a.upd, "hist": len(a.hist), "cfg": map[string]any{"auto": a.cfg.AutoUpdate, "notify": !a.cfg.NoNotify, "pause": !a.cfg.NoPause, "boot": a.cfg.Boot, "preset": a.cfg.Preset, "pcdir": a.cfg.PCDir}}, nil
 	})
 	api("root", func(q *req) (any, error) {
-		p := filepath.Clean(strings.Trim(strings.TrimSpace(q.Path), `"`))
-		st, err := os.Stat(p)
-		if err != nil || !st.IsDir() || !filepath.IsAbs(p) {
-			return nil, errors.New("폴더를 찾을 수 없습니다")
-		}
-		if filepath.Dir(p) == p {
-			return nil, errors.New("드라이브 전체는 작업 폴더로 쓸 수 없습니다. 그 안의 폴더를 정해 주세요")
-		}
 		a.mu.Lock()
+		p, err := a.checkLoc(q.Path, a.cfg.Root)
+		if err != nil {
+			a.mu.Unlock()
+			return nil, err
+		}
 		if a.cfg.Root != p {
 			a.cfg.Root, a.scan = p, nil
 			if len(a.cfg.Folders) > 0 { // 폴더 설정은 작업 폴더 기준이므로 전체 기본값만 남긴다
@@ -234,6 +246,40 @@ func (a *App) handler(host string) http.Handler {
 		a.mu.Unlock()
 		a.startScan()
 		return nil, err
+	})
+	api("addloc", func(q *req) (any, error) {
+		a.mu.Lock()
+		p, err := a.checkLoc(q.Path, "")
+		if err == nil {
+			a.cfg.Extra = append(a.cfg.Extra, p)
+			err = a.saveCfg()
+		}
+		a.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		a.startScan()
+		return map[string]string{"path": p}, nil
+	})
+	// 목록에서만 뺀다. 폴더와 압축한 기록은 그대로 둔다.
+	api("droploc", func(q *req) (any, error) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		keep := []string{}
+		for _, p := range a.cfg.Extra {
+			if p != q.Path {
+				keep = append(keep, p)
+			}
+		}
+		a.cfg.Extra = keep
+		delete(a.more, q.Path)
+		a.scanN++
+		return nil, a.saveCfg()
+	})
+	api("dirs", func(*req) (any, error) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return map[string]any{"n": a.scanN, "locs": a.dirList(time.Now())}, nil
 	})
 	api("scan", func(*req) (any, error) { a.startScan(); return nil, nil })
 	api("tree", func(q *req) (any, error) {
@@ -292,6 +338,11 @@ func (a *App) handler(host string) http.Handler {
 		id := ""
 		for i := range q.Items {
 			it := &q.Items[i]
+			r, err := a.where(it.Root, it.Rel)
+			if err != nil {
+				return nil, err
+			}
+			it.Root = r
 			if it.Opt != nil {
 				it.Mode = "all"
 			}
@@ -306,15 +357,14 @@ func (a *App) handler(host string) http.Handler {
 		ready := []string{} // 이미 줄여 두어 원본만 지우면 되는 것
 		for _, it := range q.Items {
 			if it.Opt != nil && it.Opt.Place == "c" {
-				j, ar, err := a.createShrink(it.Rel, it.Opt)
+				x, err := a.shrinkAll(it.Root, it.Rel, it.Opt)
 				if err != nil {
 					errs = append(errs, err.Error())
-				} else if j == nil {
-					ready = append(ready, ar.ID)
 				}
+				ready = append(ready, x...)
 				continue
 			}
-			if _, err := a.createBackup(it.Rel, it.Mode, id, it.Opt); err != nil {
+			if _, err := a.createBackup(it.Root, it.Rel, it.Mode, id, it.Opt); err != nil {
 				errs = append(errs, err.Error())
 			}
 		}
@@ -370,7 +420,7 @@ func (a *App) handler(host string) http.Handler {
 					return errors.New("잘못된 요청입니다")
 				}
 			}
-			a.addJob(&Job{Type: "restore", Arch: ar.ID, Title: ar.Title, prefix: q.Prefix, target: q.Target, what: q.What, picks: q.Picks, from: q.From, to: q.To, keepMKV: q.Fmt == "m", skipDup: q.Dup == "s", fin: q.Fin, drop: q.Drop})
+			a.addJob(&Job{Type: "restore", Arch: ar.ID, Title: ar.Title, prefix: q.Prefix, target: q.Target, what: q.What, picks: q.Picks, from: q.From, to: q.To, keepMKV: q.Fmt == "m", skipDup: q.Dup == "s", Fin: q.Fin, drop: q.Drop})
 			return nil
 		})
 	})
@@ -470,7 +520,13 @@ func (a *App) handler(host string) http.Handler {
 		sort.Slice(out, func(i, j int) bool { return out[i].Rel < out[j].Rel })
 		return map[string]any{"folders": out, "skipped": ar.Skipped}, nil
 	})
-	api("estimate", func(q *req) (any, error) { return a.estimate(q.Rel) })
+	api("estimate", func(q *req) (any, error) {
+		r, err := a.where(q.Root, q.Rel)
+		if err != nil {
+			return nil, err
+		}
+		return a.estimate(r, q.Rel)
+	})
 	api("preset", func(q *req) (any, error) {
 		if q.Opt == nil || !q.Opt.valid() {
 			return nil, errors.New("잘못된 설정입니다")
@@ -696,7 +752,7 @@ func (a *App) openResult(j *Job) {
 	case ar == nil:
 	case j.target != "":
 		openPath(j.target)
-	case j.fin == "o" && openArchive(ar, true) == nil:
+	case j.Fin == "o" && openArchive(ar, true) == nil:
 	default:
 		openArchive(ar, false)
 	}

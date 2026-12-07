@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -82,11 +83,12 @@ func listFiles(root, rel string) (out []*Entry, warn []string, err error) {
 		out = append(out, &Entry{Rel: filepath.ToSlash(r), Size: st.Size(), MTime: st.ModTime().UnixNano()})
 		return nil
 	})
-	classify(out)
+	classify(out, rel)
 	return
 }
 
-func classify(files []*Entry) {
+// classify: 사용자가 직접 고른 폴더 base 의 이름은 종류를 정할 때 보지 않는다.
+func classify(files []*Entry, base string) {
 	count := map[string]int{}
 	for _, f := range files {
 		f.Kind = extKind[strings.ToLower(filepath.Ext(f.Rel))]
@@ -101,7 +103,7 @@ func classify(files []*Entry) {
 	}
 	for _, f := range files {
 		tex, cache := false, strings.EqualFold(filepath.Ext(f.Rel), ".bak")
-		if d := relDir(f.Rel); d != "" {
+		if d := strings.TrimPrefix(relDir(f.Rel), base); d != "" {
 			for _, p := range strings.Split(d, "/") {
 				tex = tex || texDir.MatchString(p)
 				cache = cache || cacheDir.MatchString(p)
@@ -150,6 +152,9 @@ type dirStat struct {
 	files int
 	kinds map[string]int64
 	last  int64
+	seq   int64 // 줄일 수 있는 PNG
+	num   int
+	free  int64
 }
 
 func projectOf(rel string) string {
@@ -160,8 +165,8 @@ func projectOf(rel string) string {
 	return strings.Join(p, "/")
 }
 
-func buildScan(root string, cfg *Config, now time.Time) (*ScanResult, error) {
-	files, warn, err := listFiles(root, "")
+func buildScan(root, sub string, cfg *Config, now time.Time) (*ScanResult, error) {
+	files, warn, err := listFiles(root, sub)
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +176,7 @@ func buildScan(root string, cfg *Config, now time.Time) (*ScanResult, error) {
 	clients := map[string]*Client{}
 	for _, f := range files {
 		r.Bytes += f.Size
+		use := !isInfo(filepath.Base(f.Rel)) && !cfg.effective(relDir(f.Rel)).Pinned
 		for d := relDir(f.Rel); ; d = relDir(d) {
 			s := r.dirs[d]
 			if s == nil {
@@ -181,6 +187,15 @@ func buildScan(root string, cfg *Config, now time.Time) (*ScanResult, error) {
 			s.files++
 			s.kinds[f.Kind] += f.Size
 			s.last = max(s.last, f.MTime)
+			if use {
+				if f.Kind != "work" && f.Kind != "texture" {
+					s.free += f.Size
+				}
+				if f.Kind == "render" && strings.EqualFold(filepath.Ext(f.Rel), ".png") {
+					s.seq += f.Size
+					s.num++
+				}
+			}
 			if d == "" {
 				break
 			}
@@ -261,21 +276,145 @@ func (a *App) startScan() {
 	for k, v := range a.cfg.Folders {
 		cfg.Folders[k] = v
 	}
+	ls := a.locs()
 	a.mu.Unlock()
 	go func() {
-		r, err := buildScan(cfg.Root, &cfg, time.Now())
-		if err == nil {
-			for _, p := range r.infos {
-				a.adopt(cfg.Root, p)
+		out, errs := map[string]*ScanResult{}, map[string]error{}
+		for _, l := range ls {
+			r, err := buildScan(l.Root, l.Rel, cfg.at(l.Root), time.Now())
+			if err != nil {
+				errs[l.Path] = err
+				continue
 			}
+			for _, p := range r.infos {
+				a.adopt(l.Root, p)
+			}
+			out[l.Path] = r
 		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.scanning = false
-		if err != nil {
-			a.scanErr = err.Error()
-			return
+		a.scanN++
+		if err := errs[cfg.Root]; err != nil {
+			a.scanErr, a.scan = err.Error(), nil
+		} else {
+			a.scan = out[cfg.Root]
 		}
-		a.scan = r
+		a.more = map[string]*ScanResult{}
+		for _, l := range ls[1:] {
+			a.more[l.Path] = out[l.Path]
+		}
 	}()
+}
+
+// loc: 압축할 폴더를 찾는 위치. 기본 작업 폴더는 안쪽 폴더부터, 직접 추가한 폴더는 그 폴더부터 고른다.
+type loc struct{ Path, Root, Rel string }
+
+func (a *App) locs() []loc { // a.mu 필요
+	out := []loc{{a.cfg.Root, a.cfg.Root, ""}}
+	for _, p := range a.cfg.Extra {
+		out = append(out, loc{p, filepath.Dir(p), filepath.Base(p)})
+	}
+	return out
+}
+
+// where: 요청한 폴더가 목록 안에 있는지 확인하고 기준 위치를 돌려준다.
+func (a *App) where(root, rel string) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if root == "" {
+		root = a.cfg.Root
+	}
+	for _, l := range a.locs() {
+		if safeRel(rel) && l.Root == root && (l.Rel == "" || inDir(rel, l.Rel)) {
+			return root, nil
+		}
+	}
+	return "", errors.New("목록에 없는 폴더입니다")
+}
+
+// at: 폴더별 설정은 기본 작업 폴더에만 있다. 다른 위치는 전체 기본값을 쓴다.
+func (c *Config) at(root string) *Config {
+	if root == c.Root {
+		return c
+	}
+	n := *c
+	n.Folders = map[string]Settings{}
+	if s, ok := c.Folders[""]; ok {
+		s.Pinned = nil
+		n.Folders[""] = s
+	}
+	return &n
+}
+
+// checkLoc: 새 위치로 쓸 수 있는 폴더인지 본다. skip 은 바꾸려는 예전 위치. a.mu 필요
+func (a *App) checkLoc(s, skip string) (string, error) {
+	p := filepath.Clean(strings.Trim(strings.TrimSpace(s), `"`))
+	st, err := os.Stat(p)
+	if err != nil || !st.IsDir() || !filepath.IsAbs(p) {
+		return "", errors.New("폴더를 찾을 수 없습니다")
+	}
+	if filepath.Dir(p) == p {
+		return "", errors.New("드라이브 전체는 쓸 수 없습니다. 그 안의 폴더를 선택해 주세요")
+	}
+	low := func(s string) string { return strings.ToLower(filepath.Clean(s)) + string(filepath.Separator) }
+	q := low(p)
+	for _, k := range []string{"SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "APPDATA", "LOCALAPPDATA"} {
+		if v := os.Getenv(k); v != "" && (strings.HasPrefix(q, low(v)) || strings.HasPrefix(low(v), q)) {
+			return "", errors.New("윈도우나 프로그램이 쓰는 폴더는 선택할 수 없습니다")
+		}
+	}
+	for _, l := range a.locs() {
+		if l.Path == skip {
+			continue
+		}
+		if strings.HasPrefix(q, low(l.Path)) {
+			return "", fmt.Errorf("이미 목록에 있는 %s 안의 폴더입니다", filepath.Base(l.Path))
+		}
+		if strings.HasPrefix(low(l.Path), q) {
+			return "", fmt.Errorf("목록에 있는 %s 폴더를 포함합니다. 그 안의 다른 폴더를 선택해 주세요", filepath.Base(l.Path))
+		}
+	}
+	return p, nil
+}
+
+type dirView struct {
+	Rel  string `json:"r"`
+	Seq  int64  `json:"s"`
+	Num  int    `json:"n"`
+	Free int64  `json:"f"`
+	Days int    `json:"d"`
+}
+type locView struct {
+	Path  string    `json:"path"`
+	Root  string    `json:"root"`
+	Rel   string    `json:"rel"`
+	Name  string    `json:"name"`
+	Bytes int64     `json:"bytes"`
+	OK    bool      `json:"ok"`
+	Dirs  []dirView `json:"dirs"`
+}
+
+// dirList: 폴더 나무. 줄일 렌더가 있는 폴더는 모두, 나머지는 위쪽 세 단계까지만 보낸다. a.mu 필요
+func (a *App) dirList(now time.Time) []locView {
+	out := []locView{}
+	for i, l := range a.locs() {
+		v := locView{Path: l.Path, Root: l.Root, Rel: l.Rel, Name: filepath.Base(l.Path), Dirs: []dirView{}}
+		r := a.more[l.Path]
+		if i == 0 {
+			r = a.scan
+		}
+		if r != nil {
+			v.OK, v.Bytes = true, r.Bytes
+			for d, s := range r.dirs {
+				if d == "" || l.Rel != "" && !inDir(d, l.Rel) || s.seq == 0 && (s.free == 0 || strings.Count(d, "/") > 2) {
+					continue
+				}
+				v.Dirs = append(v.Dirs, dirView{d, s.seq, s.num, s.free, max(0, int(now.Sub(time.Unix(0, s.last)).Hours()/24))})
+			}
+			sort.Slice(v.Dirs, func(i, j int) bool { return v.Dirs[i].Rel < v.Dirs[j].Rel })
+		}
+		out = append(out, v)
+	}
+	return out
 }

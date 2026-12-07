@@ -40,6 +40,7 @@ type Disk struct {
 
 type Config struct {
 	Root    string              `json:"root"`
+	Extra   []string            `json:"extra,omitempty"` // 직접 추가한 폴더
 	Folders map[string]Settings `json:"folders"`
 	Disks   map[string]*Disk    `json:"disks"`
 	// PC 안에서 줄인 묶음을 두는 곳. 디스크 하나처럼 다룬다.
@@ -132,6 +133,8 @@ type App struct {
 	scan     *ScanResult
 	scanning bool
 	scanErr  string
+	scanN    int                    // 검사할 때마다 늘어난다
+	more     map[string]*ScanResult // 직접 추가한 폴더
 	ffmpeg   string
 	lastPoll time.Time
 	token    string
@@ -174,7 +177,7 @@ func writeJSON(path string, v any) error {
 }
 
 func newApp(dir string) (*App, error) {
-	a := &App{dir: dir, archives: map[string]*Archive{}, queue: make(chan *Job, 1000), lastPoll: time.Now(), est: map[string]*Estimate{}}
+	a := &App{dir: dir, archives: map[string]*Archive{}, queue: make(chan *Job, 1000), lastPoll: time.Now(), est: map[string]*Estimate{}, more: map[string]*ScanResult{}}
 	a.ffmpeg = findFFmpeg()
 	b, err := os.ReadFile(filepath.Join(dir, "config.json"))
 	if err == nil {

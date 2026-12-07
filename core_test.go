@@ -187,7 +187,7 @@ func TestFullCycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, err := a.createBackup("거래처 A/001_제품_260101", "all", e, nil)
+	j, err := a.createBackup(a.cfg.Root, "거래처 A/001_제품_260101", "all", e, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestMultiDisk(t *testing.T) {
 	}
 	defer func() { testSpace = nil }()
 	e, _ := a.register(drv[0])
-	j, err := a.createBackup("B/p", "all", e, nil)
+	j, err := a.createBackup(a.cfg.Root, "B/p", "all", e, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +360,7 @@ func TestCorruption(t *testing.T) {
 	fill(t, root)
 	before := snapshot(t, root)
 	e, _ := a.register(drv[0])
-	j, err := a.createBackup("거래처 A/001_제품_260101", "all", e, nil)
+	j, err := a.createBackup(a.cfg.Root, "거래처 A/001_제품_260101", "all", e, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +395,7 @@ func TestCancelAndContinue(t *testing.T) {
 	fill(t, root)
 	before := snapshot(t, root)
 	e, _ := a.register(drv[0])
-	j, _ := a.createBackup("거래처 A/001_제품_260101", "all", e, nil)
+	j, _ := a.createBackup(a.cfg.Root, "거래처 A/001_제품_260101", "all", e, nil)
 	time.Sleep(700 * time.Millisecond)
 	j.cancel()
 	wait(t, a, j, "canceled", "done")
@@ -435,7 +435,7 @@ func TestShrinkOnPC(t *testing.T) {
 	a, root, _ := setup(t)
 	fill(t, root)
 	before := snapshot(t, root)
-	j, err := a.createBackup("거래처 A/001_제품_260101", "mkv", "", nil)
+	j, err := a.createBackup(a.cfg.Root, "거래처 A/001_제품_260101", "mkv", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +460,7 @@ func TestShrinkOnPC(t *testing.T) {
 	if _, _, err := a.deleteFiles(ar.ID, p.Token); err != nil {
 		t.Fatal(err)
 	}
-	r, _ := buildScan(root, &a.cfg, time.Now())
+	r, _ := buildScan(root, "", &a.cfg, time.Now())
 	if r.Files != len(before)-n {
 		t.Error("보관 폴더가 검사에 잡힘", r.Files)
 	}
@@ -494,7 +494,7 @@ func TestOptions(t *testing.T) {
 			fill(t, root)
 			before := snapshot(t, root)
 			e, _ := a.register(drv[0])
-			j, err := a.createBackup("거래처 A/001_제품_260101", "all", e, o)
+			j, err := a.createBackup(a.cfg.Root, "거래처 A/001_제품_260101", "all", e, o)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -561,7 +561,7 @@ func TestRestoreChoices(t *testing.T) {
 	a, root, drv := setup(t)
 	fill(t, root)
 	e, _ := a.register(drv[0])
-	j, err := a.createBackup("거래처 A/001_제품_260101", "all", e, opt(func(o *Options) { o.Scope = "a" }))
+	j, err := a.createBackup(a.cfg.Root, "거래처 A/001_제품_260101", "all", e, opt(func(o *Options) { o.Scope = "a" }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -618,7 +618,7 @@ func TestEstimateAndThumb(t *testing.T) {
 	a, root, _ := setup(t)
 	fill(t, root)
 	for i := 0; ; i++ {
-		e, err := a.estimate("거래처 A/001_제품_260101")
+		e, err := a.estimate(a.cfg.Root, "거래처 A/001_제품_260101")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -634,7 +634,7 @@ func TestEstimateAndThumb(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if st, err := os.Stat(a.projThumb("거래처 A/001_제품_260101")); err != nil || st.Size() < 500 {
+	if st, err := os.Stat(a.projThumb(a.cfg.Root, "거래처 A/001_제품_260101")); err != nil || st.Size() < 500 {
 		t.Error("썸네일", err)
 	}
 }

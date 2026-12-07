@@ -19,7 +19,7 @@ func TestShrinkInPlace(t *testing.T) {
 	o := opt(func(o *Options) { o.Place = "c" })
 	start := func() *Archive {
 		t.Helper()
-		j, ar, err := a.createShrink(rel, o)
+		j, ar, err := a.createShrink(a.cfg.Root, rel, o)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,7 +99,7 @@ func TestShrinkInPlace(t *testing.T) {
 	// 줄인 파일을 남기고 되돌리면, 안 고친 씬은 다시 압축할 것이 없다
 	s = find(ar, "render/alpha")
 	back(ar, false, s.Key)
-	if j, x, err := a.createShrink(rel, o); err != nil || j != nil || x != ar {
+	if j, x, err := a.createShrink(a.cfg.Root, rel, o); err != nil || j != nil || x != ar {
 		t.Fatal("다시 압축하려고 함", err)
 	}
 	// 한 장을 다시 렌더하면 그 장만 새것으로
@@ -119,7 +119,7 @@ func TestShrinkInPlace(t *testing.T) {
 	if err := os.Rename(at(""), filepath.Join(root, filepath.FromSlash(moved))); err != nil {
 		t.Fatal(err)
 	}
-	r, err := buildScan(root, &a.cfg, time.Now())
+	r, err := buildScan(root, "", &a.cfg, time.Now())
 	if err != nil || len(r.infos) != 1 {
 		t.Fatal(err, r.infos)
 	}
@@ -161,7 +161,7 @@ func TestShrinkSpace(t *testing.T) {
 	var space atomic.Uint64
 	testSpace = func(string) (uint64, bool) { return space.Load(), true }
 	defer func() { testSpace = nil }()
-	j, ar, err := a.createShrink("거래처 A/001_제품_260101", opt(func(o *Options) { o.Place = "c" }))
+	j, ar, err := a.createShrink(a.cfg.Root, "거래처 A/001_제품_260101", opt(func(o *Options) { o.Place = "c" }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,9 +178,91 @@ func TestShrinkSpace(t *testing.T) {
 	}
 	same(t, before, got)
 	space.Store(1 << 40)
-	j, x, err := a.createShrink("거래처 A/001_제품_260101", opt(func(o *Options) { o.Place = "c" }))
+	j, x, err := a.createShrink(a.cfg.Root, "거래처 A/001_제품_260101", opt(func(o *Options) { o.Place = "c" }))
 	if err != nil || x != ar {
 		t.Fatal(err)
 	}
 	wait(t, a, j, "done")
+}
+
+// 폴더를 어느 깊이에서 골라도, 위아래 폴더를 따로 골라도 원본과 같게 돌아와야 한다.
+func TestShrinkFolders(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", "") // 시험 폴더가 이 안에 있을 수 있다
+	a, _, _ := setup(t)
+	out := filepath.Join(t.TempDir(), "소스") // 직접 추가한 폴더의 이름은 종류에 영향을 주지 않는다
+	fill(t, out)
+	a.mu.Lock()
+	p, err := a.checkLoc(out, "")
+	a.cfg.Extra = []string{p}
+	a.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{p, filepath.Join(p, "거래처 A"), filepath.Dir(p), filepath.VolumeName(p) + string(filepath.Separator)} {
+		if _, err := a.checkLoc(bad, ""); err == nil {
+			t.Fatal("겹치는 폴더를 받았다", bad)
+		}
+	}
+	root := filepath.Dir(p)
+	if _, err := a.where(root, "다른폴더"); err == nil {
+		t.Fatal("목록 밖 폴더를 받았다")
+	}
+	before := snapshot(t, out)
+	o := opt(func(o *Options) { o.Place = "c" })
+	run := func(rel string) {
+		t.Helper()
+		n := len(a.jobs)
+		if _, err := a.shrinkAll(root, rel, o); err != nil {
+			t.Fatal(rel, err)
+		}
+		for _, j := range a.jobs[n:] {
+			wait(t, a, j, "done")
+		}
+	}
+	const pr = "소스/거래처 A/001_제품_260101"
+	run(pr + "/render") // 아래
+	run("소스")           // 위
+	if len(a.archives) < 1 || len(a.archives) > 2 {
+		t.Fatal(len(a.archives))
+	}
+	seen := map[string]bool{}
+	for _, ar := range a.archives {
+		for _, b := range ar.Bundles {
+			for _, e := range b.Files {
+				if seen[e.Rel] {
+					t.Fatal("두 번 압축함", e.Rel)
+				}
+				seen[e.Rel] = true
+			}
+		}
+		d, err := a.deletePlan(ar.ID)
+		if err != nil || d.Files == 0 {
+			t.Fatal(d, err)
+		}
+		if _, _, err := a.deleteFiles(ar.ID, d.Token); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.startScan()
+	for i := 0; a.scanning && i < 100; i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	ids := []string{}
+	for id := range a.archives {
+		ids = append(ids, id)
+	}
+	for _, id := range ids {
+		j := &Job{Type: "restore", Arch: id, drop: true}
+		a.mu.Lock()
+		a.addJob(j)
+		a.mu.Unlock()
+		wait(t, a, j, "done")
+		if len(j.Report) > 0 {
+			t.Fatal(j.Report)
+		}
+	}
+	same(t, before, snapshot(t, out))
+	if len(a.archives) != 0 {
+		t.Fatal("기록이 남았다")
+	}
 }

@@ -130,7 +130,7 @@ func (a *App) jobHist(j *Job) {
 func (a *App) histCSV(w io.Writer) { // a.mu 필요
 	w.Write([]byte("\xEF\xBB\xBF"))
 	c := csv.NewWriter(w)
-	c.Write([]string{"날짜", "시각", "종류", "프로젝트", "결과", "내용", "자세히", "확인할 파일"})
+	c.Write([]string{"날짜", "시각", "종류", "폴더", "결과", "내용", "자세히", "확인할 파일"})
 	// 엑셀이 수식으로 읽지 않게 한다
 	safe := func(s string) string {
 		if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {

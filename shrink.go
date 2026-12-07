@@ -58,16 +58,13 @@ func sceneKey(e *Entry) string {
 }
 
 // createShrink: 줄일 것이 남아 있으면 작업을 만들고, 모두 줄여 둔 상태면 작업 없이 기록만 돌려준다.
-func (a *App) createShrink(rel string, opt *Options) (*Job, *Archive, error) {
+func (a *App) createShrink(root, rel string, opt *Options) (*Job, *Archive, error) {
 	if !safeRel(rel) || opt == nil || !opt.valid() {
 		return nil, nil, errors.New("잘못된 요청입니다")
 	}
 	if a.ffmpeg == "" {
 		return nil, nil, errors.New("ffmpeg 파일이 없어 줄일 수 없습니다")
 	}
-	a.mu.Lock()
-	root := a.cfg.Root
-	a.mu.Unlock()
 	files, warn, err := listFiles(root, rel)
 	if err != nil {
 		return nil, nil, err
@@ -75,9 +72,15 @@ func (a *App) createShrink(rel string, opt *Options) (*Job, *Archive, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var ar *Archive
+	var below []string
 	for _, x := range a.archives {
-		if x.Mode == modeIn && x.Root == root && x.Rel == rel {
-			ar = x
+		if x.Mode != modeIn || x.Root != root {
+			continue
+		}
+		if inDir(rel, x.Rel) && (ar == nil || len(x.Rel) > len(ar.Rel)) {
+			ar = x // 위 폴더를 이미 압축했으면 그 기록에 이어서 담는다
+		} else if x.Rel != rel && inDir(x.Rel, rel) {
+			below = append(below, x.Rel) // 아래 폴더를 따로 압축한 것은 그 기록에 맡긴다
 		}
 	}
 	have := map[string]*Entry{}
@@ -98,7 +101,7 @@ func (a *App) createShrink(rel string, opt *Options) (*Job, *Archive, error) {
 	groups, names, covered := map[string][]*Entry{}, []string{}, false
 	todo := map[string]bool{}
 	for _, f := range files {
-		if f.Kind != "render" || !strings.EqualFold(filepath.Ext(f.Rel), ".png") || a.cfg.effective(relDir(f.Rel)).Pinned {
+		if f.Kind != "render" || !strings.EqualFold(filepath.Ext(f.Rel), ".png") || a.cfg.at(root).effective(relDir(f.Rel)).Pinned || inAny(f.Rel, below) {
 			continue
 		}
 		if e := have[f.Rel]; e != nil && e.Size == f.Size && e.MTime == f.MTime {
@@ -155,6 +158,46 @@ func (a *App) createShrink(rel string, opt *Options) (*Job, *Archive, error) {
 	}
 	a.archives[ar.ID] = ar
 	return a.addJob(&Job{Type: "shrink", Arch: ar.ID, Title: rel, End: opt.End}), ar, nil
+}
+
+func inDir(rel, dir string) bool { return rel == dir || strings.HasPrefix(rel, dir+"/") }
+func inAny(rel string, dirs []string) bool {
+	for _, d := range dirs {
+		if inDir(rel, d) {
+			return true
+		}
+	}
+	return false
+}
+
+// shrinkAll: 폴더를 줄인다. 안쪽에 따로 압축해 둔 폴더가 있으면 그것도 이어서 줄인다.
+// 새로 줄일 것이 없고 PNG 를 지우기만 하면 되는 기록을 돌려준다.
+func (a *App) shrinkAll(root, rel string, opt *Options) (ready []string, err error) {
+	a.mu.Lock()
+	rels := []string{rel}
+	for _, x := range a.archives {
+		if x.Mode == modeIn && x.Root == root && x.Rel != rel && inDir(x.Rel, rel) {
+			rels = append(rels, x.Rel)
+		}
+	}
+	a.mu.Unlock()
+	sort.Strings(rels)
+	n := 0
+	for _, r := range rels {
+		j, ar, e := a.createShrink(root, r, opt)
+		switch {
+		case e != nil:
+			err = errors.Join(err, e)
+			continue
+		case j == nil:
+			ready = append(ready, ar.ID)
+		}
+		n++
+	}
+	if n > 0 {
+		err = nil
+	}
+	return
 }
 
 func (a *App) runShrink(j *Job) error {
@@ -244,7 +287,7 @@ func (a *App) forget(ar *Archive) {
 func (a *App) writeHere(j *Job, ar *Archive, idx int) (err error) {
 	old := ar.Bundles[idx]
 	nb := &Bundle{Name: old.Name, Folder: true}
-	base := filepath.Join(ar.Root, pcFolder)
+	base := filepath.Join(ar.Root, filepath.FromSlash(ar.Rel), pcFolder)
 	tmp := filepath.Join(base, "tmp-"+ar.ID)
 	if err := os.MkdirAll(tmp, 0o755); err != nil {
 		return err

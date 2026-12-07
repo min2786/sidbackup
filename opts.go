@@ -73,7 +73,7 @@ func (o *Options) summary() string {
 	case o.Form == "f":
 		s = append(s, "폴더 그대로")
 	case o.Unit == "p":
-		s = append(s, "프로젝트 하나로 ZIP")
+		s = append(s, "폴더 하나로 ZIP")
 	default:
 		s = append(s, "씬·폴더별 ZIP")
 	}
@@ -229,13 +229,13 @@ type Estimate struct {
 	Types map[string]*EstType `json:"types"`
 }
 
-func (a *App) estimate(rel string) (*Estimate, error) {
+func (a *App) estimate(root, rel string) (*Estimate, error) {
 	if !safeRel(rel) {
 		return nil, errors.New("잘못된 요청입니다")
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	key := a.cfg.Root + "|" + rel
+	key := root + "|" + rel
 	if e := a.est[key]; e != nil {
 		c := *e
 		c.Types = map[string]*EstType{}
@@ -250,7 +250,6 @@ func (a *App) estimate(rel string) (*Estimate, error) {
 		e.Types[k] = &EstType{}
 	}
 	a.est[key] = e
-	root := a.cfg.Root
 	go a.measure(e, root, rel)
 	return &Estimate{Types: map[string]*EstType{}}, nil
 }
@@ -270,7 +269,7 @@ func (a *App) measure(e *Estimate, root, rel string) {
 	}
 	for _, f := range files {
 		a.mu.Lock()
-		pin := a.cfg.effective(relDir(f.Rel)).Pinned
+		pin := a.cfg.at(root).effective(relDir(f.Rel)).Pinned
 		a.mu.Unlock()
 		png := strings.EqualFold(filepath.Ext(f.Rel), ".png")
 		switch {

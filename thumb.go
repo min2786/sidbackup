@@ -130,10 +130,7 @@ func (a *App) thumbPath(id string, n int) string {
 }
 
 // projThumb: 아직 백업하지 않은 프로젝트의 대표 이미지. 한 번 만들면 다시 쓴다.
-func (a *App) projThumb(rel string) string {
-	a.mu.Lock()
-	root := a.cfg.Root
-	a.mu.Unlock()
+func (a *App) projThumb(root, rel string) string {
 	h := sha256.Sum256([]byte(root + "|" + rel))
 	p := filepath.Join(a.dir, "pthumb", hex.EncodeToString(h[:8])+"-L.jpg")
 	if _, err := os.Stat(p); err == nil {
