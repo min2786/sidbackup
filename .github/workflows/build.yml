@@ -29,7 +29,10 @@ jobs:
       - name: 빌드
         shell: bash
         run: |
+          printf '1 ICON "ui/a/sid.ico"\n' > sid.rc
+          windres -O coff -o rsrc_windows_amd64.syso sid.rc
           go build -trimpath -ldflags "-s -w -H=windowsgui" -o "dist/SID Backup/SID Backup.exe" .
+          cat "$(go list -m -f '{{.Dir}}' github.com/jchv/go-webview2)/LICENSE" > "dist/SID Backup/webview-LICENSE.txt"
           cp README.md "dist/SID Backup/읽어주세요.txt"
       - name: 켜지는지 확인
         shell: pwsh
@@ -43,6 +46,31 @@ jobs:
           if (-not $s.version -or -not $s.ffmpeg) { throw "상태 이상" }
           "버전 $($s.version)"
           Stop-Process -Id $p.Id
+      - name: 자체 창이 뜨는지 확인
+        shell: pwsh
+        run: |
+          $env:SIDBACKUP_HOME = "$env:RUNNER_TEMP\sid3"
+          function Wins { @(Get-Process "SID Backup" -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -eq "SID Backup") }
+          function Shot($n) { Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object Drawing.Bitmap $b.Width,$b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save("$pwd\shot\$n.png") }
+          mkdir shot | Out-Null
+          $exe = "dist/SID Backup/SID Backup.exe"
+          $p = Start-Process $exe -PassThru; Start-Sleep 20; Shot "open"
+          if ((Wins).Count -ne 1) { Get-Process "SID Backup" | Format-List Id,MainWindowTitle; throw "창이 하나가 아님" }
+          if (Get-Process msedge -ErrorAction SilentlyContinue) { throw "Edge가 열림" }
+          Start-Process $exe; Start-Sleep 4
+          if ((Wins).Count -ne 1) { throw "다시 실행했을 때 창이 늘어남" }
+          (Wins)[0].CloseMainWindow() | Out-Null; Start-Sleep 4
+          if ((Wins).Count) { throw "창이 안 닫힘" }
+          if ($p.HasExited) { throw "창을 닫으니 프로그램이 꺼짐" }
+          Start-Process $exe; Start-Sleep 10; Shot "again"
+          if ((Wins).Count -ne 1) { throw "다시 열리지 않음" }
+          Stop-Process -Name "SID Backup" -Force
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shot
+          path: shot/
+          if-no-files-found: ignore
       - name: 설치 파일 만들기
         shell: pwsh
         run: |

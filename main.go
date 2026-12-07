@@ -28,6 +28,10 @@ func main() {
 		dir = d
 	}
 	os.MkdirAll(dir, 0o700)
+	if u := os.Getenv("SIDBACKUP_WINDOW"); u != "" {
+		runWindow(u, dir)
+		return
+	}
 	lock := filepath.Join(dir, "running.json")
 
 	// 이미 켜져 있으면 그 창을 다시 연다
@@ -93,6 +97,9 @@ func main() {
 		stopTray()
 		c := exec.Command(exe)
 		c.Env = append(os.Environ(), "SIDBACKUP_ADDR="+host, "SIDBACKUP_TOKEN="+a.token)
+		if closeWindow() { // 창도 새 버전으로 다시 연다
+			c.Env = append(c.Env, "SIDBACKUP_SHOW=1")
+		}
 		if err := c.Start(); err != nil {
 			undo()
 			exec.Command(exe).Start()
@@ -102,7 +109,11 @@ func main() {
 	}
 	ico, _ := uiFS.ReadFile("ui/a/sid.ico")
 	startTray(ico, show, quit)
-	if !again && !slices.Contains(os.Args[1:], "--tray") && os.Getenv("SIDBACKUP_NOWINDOW") == "" {
+	if os.Getenv("SIDBACKUP_SHOW") != "" {
+		os.Unsetenv("SIDBACKUP_SHOW")
+		time.Sleep(time.Second) // 예전 창이 닫힐 시간
+		show()
+	} else if !again && !slices.Contains(os.Args[1:], "--tray") && os.Getenv("SIDBACKUP_NOWINDOW") == "" {
 		show()
 	}
 	os.Unsetenv("SIDBACKUP_ADDR")

@@ -18,7 +18,7 @@ import (
 //go:embed ui
 var uiFS embed.FS
 
-const version = "0.2.0"
+const version = "0.2.1"
 
 type archView struct {
 	ID      string           `json:"id"`

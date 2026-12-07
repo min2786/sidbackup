@@ -41,3 +41,5 @@ func pickFolder() string                         { return os.Getenv("SIDBACKUP_P
 func startTray([]byte, func(), func())           {}
 func stopTray()                                  {}
 func trayTip(string)                             {}
+func closeWindow() bool                          { return false }
+func runWindow(url, dir string)                  {}

@@ -92,7 +92,8 @@ func renderRunning() bool {
 	return false
 }
 
-func openWindow(url, dir string) {
+// openEdge: 자체 창을 띄울 수 없는 PC에서만 쓴다.
+func openEdge(url, dir string) {
 	for _, b := range []string{os.Getenv("ProgramFiles(x86)"), os.Getenv("ProgramFiles")} {
 		edge := filepath.Join(b, "Microsoft", "Edge", "Application", "msedge.exe")
 		if _, err := os.Stat(edge); err == nil {
@@ -103,6 +104,8 @@ func openWindow(url, dir string) {
 	}
 	openPath(url)
 }
+
+func utf16p(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
 
 func openPath(p string) { exec.Command("rundll32", "url.dll,FileProtocolHandler", p).Start() }
 
