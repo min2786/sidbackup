@@ -26,6 +26,7 @@ type Mount struct {
 	Disk  string `json:"disk"`  // 등록된 디스크면 ID
 	Label string `json:"label"` // SID-01 등
 	Bad   string `json:"bad"`   // 쓸 수 없는 이유
+	PC    bool   `json:"pc"`    // 외장이 아니라 PC 안의 보관 폴더
 }
 
 type Job struct {
@@ -227,7 +228,25 @@ func (a *App) mounts() []Mount {
 			m.Bad = "FAT32라서 4GB 넘는 파일을 담지 못합니다. NTFS로 포맷해 주세요"
 		}
 	}
+	if d := a.cfg.Disks[a.cfg.PCDisk]; d != nil {
+		d.Free, d.Total = spaceOf(a.cfg.PCDir)
+		d.Seen = time.Now().Format("2006-01-02")
+		ms = append(ms, Mount{Path: a.cfg.PCDir, Name: "이 PC", Disk: d.ID, Label: d.Label, Free: d.Free, Total: d.Total, PC: true})
+	}
 	return ms
+}
+
+// pcDisk: 처음 쓸 때 작업 폴더 안에 보관 폴더를 만든다. a.mu 필요
+func (a *App) pcDisk() (string, error) {
+	if a.cfg.PCDisk == "" {
+		dir := filepath.Join(a.cfg.Root, pcFolder)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", err
+		}
+		d := &Disk{ID: newID(), Label: "이 PC"}
+		a.cfg.PCDisk, a.cfg.PCDir, a.cfg.Disks[d.ID] = d.ID, dir, d
+	}
+	return a.cfg.PCDisk, a.saveCfg()
 }
 
 func (a *App) mountOf(ids ...string) (string, string) {
@@ -360,7 +379,7 @@ func planBundles(cfg *Config, files []*Entry) []*Bundle {
 }
 
 func (a *App) createBackup(rel, mode, diskID string) (*Job, error) {
-	if !safeRel(rel) || (mode != "render" && mode != "cache" && mode != "all") {
+	if !safeRel(rel) || (mode != "render" && mode != "cache" && mode != "all" && mode != "mkv") {
 		return nil, errors.New("잘못된 요청입니다")
 	}
 	a.mu.Lock()
@@ -372,11 +391,24 @@ func (a *App) createBackup(rel, mode, diskID string) (*Job, error) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if mode == "mkv" {
+		if diskID, err = a.pcDisk(); err != nil {
+			return nil, err
+		}
+	}
 	var sel []*Entry
 	var total int64
 	copies := 1
 	for _, f := range files {
 		eff := a.cfg.effective(relDir(f.Rel))
+		if mode == "mkv" {
+			if eff.Pinned || f.Kind != "render" || !strings.EqualFold(filepath.Ext(f.Rel), ".png") {
+				continue
+			}
+			sel = append(sel, f)
+			total += f.Size
+			continue // 사본은 줄인 것 하나. 원본도 PC에 하나뿐이었다
+		}
 		if eff.Pinned || (mode != "all" && f.Kind != mode) {
 			continue
 		}
@@ -521,6 +553,9 @@ func (a *App) writeBundle(j *Job, ar *Archive, idx int, mount, disk string) (err
 	}
 
 	// 2. 이미지 무손실 압축. 풀어서 픽셀이 같은 것만 채택하고 나머지는 원본 그대로 담는다.
+	if ar.Mode == "mkv" && a.ffmpeg == "" {
+		return errors.New("ffmpeg 파일이 없어 줄일 수 없습니다")
+	}
 	members, err := a.compress(j, ar, nb, files, tmp)
 	if err != nil {
 		return err
@@ -549,6 +584,15 @@ func (a *App) writeBundle(j *Job, ar *Archive, idx int, mount, disk string) (err
 		eh := sha256.New()
 		_, err = io.CopyBuffer(io.MultiWriter(w, eh), src, make([]byte, 1<<20))
 		return hex.EncodeToString(eh.Sum(nil)), err
+	}
+	if ar.Mode == "mkv" { // 줄지 않은 파일은 건드리지 않고 그대로 둔다
+		kept := files[:0]
+		for _, e := range files {
+			if e.Method != "store" {
+				kept = append(kept, e)
+			}
+		}
+		files = kept
 	}
 	for _, e := range files {
 		if e.Method != "store" {
@@ -595,6 +639,12 @@ func (a *App) writeBundle(j *Job, ar *Archive, idx int, mount, disk string) (err
 			continue
 		}
 		nb.Files = append(nb.Files, e)
+	}
+	if ar.Mode == "mkv" {
+		nb.Raw = 0
+		for _, e := range nb.Files {
+			nb.Raw += e.Size
+		}
 	}
 	mb, err := json.Marshal(nb)
 	if err != nil {
@@ -682,6 +732,9 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 		a.mu.Lock()
 		md := a.cfg.effective(relDir(e.Rel)).Compress
 		a.mu.Unlock()
+		if md == "none" && ar.Mode == "mkv" {
+			md = "fast"
+		}
 		if md == "none" {
 			continue
 		}
@@ -1323,7 +1376,7 @@ func (a *App) deleteFiles(id, token string) (int, int64, error) {
 			}
 		}
 	}
-	msg := fmt.Sprintf("\xEF\xBB\xBFSID Backup 보관 안내\r\n\r\n이 폴더의 파일 %d개를 외장 디스크로 옮겼습니다.\r\n디스크: %s\r\n보관한 날: %s\r\n\r\nSID Backup의 보관함에서 \"%s\"를 찾아 복원하세요.\r\n",
+	msg := fmt.Sprintf("\xEF\xBB\xBFSID Backup 보관 안내\r\n\r\n이 폴더의 파일 %d개를 SID Backup으로 보관했습니다.\r\n위치: %s\r\n보관한 날: %s\r\n\r\nSID Backup의 보관함에서 \"%s\"를 찾아 복원하세요.\r\n",
 		n, strings.Join(labels, ", "), ar.Created.Format("2006-01-02"), ar.Title)
 	os.WriteFile(notePath(ar), []byte(msg), 0o644)
 	return n, bytes, a.saveArchive(ar)

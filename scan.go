@@ -33,6 +33,8 @@ var (
 
 const minSeq = 8
 
+const pcFolder = "_SID압축"
+
 // seqKey: 같은 시퀀스면 같은 key. "scene_0012.png" → "dir/scene_|4|.png"
 func seqKey(rel string) (key string, num int, ok bool) {
 	ext := filepath.Ext(rel)
@@ -57,6 +59,9 @@ func listFiles(root, rel string) (out []*Entry, warn []string, err error) {
 				return fs.SkipDir
 			}
 			return nil
+		}
+		if d.IsDir() && d.Name() == pcFolder {
+			return fs.SkipDir
 		}
 		if d.IsDir() || !d.Type().IsRegular() {
 			return nil

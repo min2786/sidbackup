@@ -22,7 +22,7 @@ import (
 //go:embed ui/index.html
 var indexHTML []byte
 
-const version = "0.1.1"
+const version = "0.1.2"
 
 // makeThumb: 디스크 없이도 알아볼 수 있게 대표 이미지 한 장을 남긴다.
 func (a *App) makeThumb(ar *Archive) {
@@ -281,9 +281,15 @@ func (a *App) handler(host string) http.Handler {
 		if len(q.Items) == 0 {
 			return nil, errors.New("백업할 항목을 골라 주세요")
 		}
-		id, err := a.register(q.Drive)
-		if err != nil {
-			return nil, err
+		id := ""
+		for _, it := range q.Items {
+			if it.Mode != "mkv" {
+				var err error
+				if id, err = a.register(q.Drive); err != nil {
+					return nil, err
+				}
+				break
+			}
 		}
 		var errs []string
 		for _, it := range q.Items {

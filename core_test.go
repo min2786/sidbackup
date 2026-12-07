@@ -424,3 +424,50 @@ func TestSettingsAndSafety(t *testing.T) {
 		t.Error("위험한 목록 통과")
 	}
 }
+
+// PC에서 MKV로 줄이기: 외장 디스크 없이 줄이고, 승인 후 지우고, 되살린다.
+func TestShrinkOnPC(t *testing.T) {
+	a, root, _ := setup(t)
+	fill(t, root)
+	before := snapshot(t, root)
+	j, err := a.createBackup("거래처 A/001_제품_260101", "mkv", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait(t, a, j, "done")
+	ar := a.arch(j.Arch)
+	n := 0
+	for _, b := range ar.Bundles {
+		for _, e := range b.Files {
+			n++
+			if e.Method == "store" {
+				t.Error("줄지 않은 파일이 담김", e.Rel)
+			}
+		}
+	}
+	if n != 59 {
+		t.Error("줄인 파일 수", n)
+	}
+	p, err := a.deletePlan(ar.ID)
+	if err != nil || p.Files != n {
+		t.Fatal(p, err)
+	}
+	if _, _, err := a.deleteFiles(ar.ID, p.Token); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := buildScan(root, &a.cfg, time.Now())
+	if r.Files != len(before)-n {
+		t.Error("보관 폴더가 검사에 잡힘", r.Files)
+	}
+	a.mu.Lock()
+	k := a.addJob(&Job{Type: "restore", Arch: ar.ID})
+	a.mu.Unlock()
+	wait(t, a, k, "done")
+	got := snapshot(t, root)
+	for f := range got {
+		if strings.HasPrefix(f, pcFolder) {
+			delete(got, f)
+		}
+	}
+	same(t, before, got)
+}

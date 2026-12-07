@@ -42,6 +42,9 @@ type Config struct {
 	Root    string              `json:"root"`
 	Folders map[string]Settings `json:"folders"`
 	Disks   map[string]*Disk    `json:"disks"`
+	// PC 안에서 줄인 묶음을 두는 곳. 디스크 하나처럼 다룬다.
+	PCDisk string `json:"pcDisk,omitempty"`
+	PCDir  string `json:"pcDir,omitempty"`
 }
 
 type Entry struct {
@@ -74,7 +77,7 @@ type Archive struct {
 	Title   string    `json:"title"`
 	Root    string    `json:"root"`
 	Rel     string    `json:"rel"`
-	Mode    string    `json:"mode"` // render, all
+	Mode    string    `json:"mode"` // render, cache, all, mkv(PC에서 줄이기)
 	Created time.Time `json:"created"`
 	Copies  int       `json:"copies"`
 	Note    string    `json:"note"`
