@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SID Backup</title>
+<style>
+:root{--ink:#15181c;--sub:#667079;--line:#e4e7ea;--bg:#fff;--soft:#f5f6f8;--accent:#1746d1;--warn:#a34a00;--bad:#c02626;--ok:#12734a}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{font:14px/1.55 Pretendard,"Malgun Gothic","Apple SD Gothic Neo","Noto Sans CJK KR",sans-serif;color:var(--ink);background:var(--bg);display:grid;grid-template-columns:196px 1fr;word-break:keep-all}
+nav{border-right:1px solid var(--line);padding:24px 14px;display:flex;flex-direction:column;gap:2px}
+.logo{font-size:21px;font-weight:800;letter-spacing:-.02em;padding:0 10px 24px}.logo span{font-weight:400;color:var(--sub);margin-left:5px}
+nav button{border:0;background:none;text-align:left;padding:9px 10px;border-radius:7px;font:inherit;color:var(--sub);cursor:pointer}
+nav button:hover{background:var(--soft)}nav button.on{background:var(--soft);color:var(--ink);font-weight:700}
+nav small{margin-top:auto;padding:0 10px;color:var(--sub)}
+main{overflow:auto;padding:30px 38px 60px;min-width:0}
+h1{font-size:23px;letter-spacing:-.02em;margin:0 0 4px}h2{font-size:16px;margin:32px 0 10px}p{margin:4px 0}.sub{color:var(--sub)}
+button.b{font:inherit;border:1px solid var(--line);background:#fff;border-radius:7px;padding:7px 13px;cursor:pointer;white-space:nowrap}
+button.b:hover{border-color:#b9c0c7}button.p{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}button.d{background:var(--bad);border-color:var(--bad);color:#fff;font-weight:600}
+button:disabled{opacity:.4;cursor:default}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+input,select{font:inherit;padding:7px 10px;border:1px solid #cbd1d6;border-radius:7px;background:#fff;color:inherit}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.grow{flex:1;min-width:0}.r{text-align:right}.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.nums{display:flex;gap:46px;margin:22px 0 8px;flex-wrap:wrap}.nums b{display:block;font-size:29px;letter-spacing:-.03em;line-height:1.25}
+.bar{height:8px;border-radius:4px;background:#e9ecef;overflow:hidden;display:flex}.bar i{display:block;height:100%;background:var(--accent)}
+table{width:100%;border-collapse:collapse}td,th{padding:10px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}th{font-weight:400;color:var(--sub);font-size:13px}th.r,td.r{text-align:right}
+.msg{background:var(--soft);border-radius:8px;padding:12px 15px;margin:12px 0}.msg.w{background:#fff4e6;color:var(--warn)}
+.tag{font-size:12px;padding:1px 7px;border-radius:5px;background:var(--soft);color:var(--sub);white-space:nowrap}.tag.ok{background:#e6f5ee;color:var(--ok)}.tag.w{background:#fff4e6;color:var(--warn)}
+#jobs{position:sticky;top:-30px;z-index:5;background:#fff;margin:-30px -38px 22px}.job{padding:13px 38px;border-bottom:1px solid var(--line);background:var(--soft)}.job.wait{background:#fff4e6}
+.job .bar{margin-top:8px}.arch{display:grid;grid-template-columns:128px 1fr auto;gap:18px;padding:16px 0;border-bottom:1px solid var(--line);align-items:center}
+.th{width:128px;height:80px;border-radius:7px;background:var(--soft);display:grid;place-items:center;color:var(--sub);font-size:12px;overflow:hidden}.th img{width:100%;height:100%;object-fit:cover}
+dialog{border:0;border-radius:12px;padding:26px 28px;width:min(620px,92vw);max-height:86vh;box-shadow:0 20px 60px #0003}dialog::backdrop{background:#0f141a66}dialog h1{font-size:19px}
+.list{max-height:200px;overflow:auto;background:var(--soft);border-radius:8px;padding:10px 12px;font-size:12px;margin:10px 0;word-break:break-all}
+.form{display:grid;grid-template-columns:150px 1fr;gap:12px;align-items:center;margin:18px 0}
+.pathc{overflow-wrap:anywhere}#toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;border-radius:8px;padding:11px 18px;display:none;z-index:99;white-space:pre-line;max-width:80vw}
+@media(max-width:820px){body{grid-template-columns:1fr;grid-template-rows:auto 1fr}nav{flex-direction:row;padding:10px;overflow:auto}.logo,nav small{display:none}.arch{grid-template-columns:1fr}}
+</style></head><body>
+<nav><div class="logo">SID<span>Backup</span></div><div id="nav" style="display:contents"></div><small id="ver"></small></nav>
+<main><div id="jobs"></div><div id="view"></div></main><dialog id="dlg"></dialog><div id="toast" role="status"></div>
+<script>
+const T=location.hash.slice(1);let S=null,tab='home',sel=new Set(),last='',rel='',q='',found=null,drv='';
+const $=s=>document.querySelector(s);
+// 화면 요소 만들기. 파일 이름은 항상 글자로만 넣는다.
+function h(t,a={},...k){const e=document.createElement(t);for(const[n,v]of Object.entries(a||{})){if(v==null||v===false)continue;if(n.startsWith('on'))e[n]=v;else if(n in e&&n!=='style'&&n!=='list')e[n]=v;else e.setAttribute(n,v)}e.append(...k.flat(9).filter(x=>x!=null&&x!==false));return e}
+const B=(t,f,c='')=>h('button',{className:'b '+c,onclick:f},t);
+function sz(n){n=+n||0;for(const u of['B','KB','MB','GB']){if(n<1000)return(u==='B'?n:n.toFixed(1))+u;n/=1000}return n.toFixed(2)+'TB'}
+const nf=n=>(+n||0).toLocaleString('ko');
+function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(t.x);t.x=setTimeout(()=>t.style.display='none',5500)}
+async function api(n,b={}){const r=await fetch('/api/'+n,{method:'POST',headers:{'X-Sid-Token':T},body:JSON.stringify(b)});const j=await r.json().catch(()=>({error:'프로그램과 연결되지 않습니다'}));if(!r.ok){toast(j.error||'오류가 났습니다');throw Error(j.error)}return j}
+const act=f=>async()=>{try{await f();await poll(true)}catch(e){}};
+const modeName={render:'렌더 시퀀스',cache:'자동백업',all:'프로젝트 전체'};
+const TABS={home:['홈',home],clean:['정리 제안',clean],vault:['보관함',vault],disk:['디스크',disks],set:['폴더 설정',setview]};
+async function poll(force){try{S=await api('state')}catch(e){if(!S)$('#view').textContent='프로그램이 꺼져 있습니다. SID Backup을 다시 실행해 주세요.';return}
+ jobs();$('#ver').textContent='v'+S.version;
+ const key=JSON.stringify([S.root,S.mounts.map(m=>[m.path,m.disk,m.bad]),S.disks,S.archives,S.scanning,S.scanErr,S.scan&&S.scan.when,tab]);
+ const typing=document.activeElement&&/INPUT|SELECT/.test(document.activeElement.tagName)&&document.activeElement.type!=='checkbox';
+ if(force||(key!==last&&!typing&&tab!=='set')){last=key;draw()}}
+function draw(){$('#nav').replaceChildren(...Object.entries(TABS).map(([k,v])=>h('button',{className:k===tab?'on':'',onclick:()=>{tab=k;draw()}},v[0])));$('#view').replaceChildren(...[TABS[tab][1]()].flat(9).filter(Boolean))}
+function usable(){return S.mounts.filter(m=>!m.bad)}
+function driveSel(){const u=usable();return h('select',{ariaLabel:'백업 디스크',onchange:e=>drv=e.target.value},u.length?u.map(m=>h('option',{value:m.path,selected:m.path===drv},`${m.label||'새 디스크'} (${m.path} ${m.name}) ${sz(m.free)} 남음`)):h('option',{value:''},'외장 디스크를 꽂아 주세요'))}
+function jobs(){$('#jobs').replaceChildren(...S.jobs.filter(j=>j.state!=='canceled').map(j=>{
+ const on=['queued','running','waiting'].includes(j.state),pct=j.total?Math.min(100,j.done/j.total*100):0,name={backup:'백업',restore:'복원',copy:'사본 만들기'}[j.type];
+ const st=j.state==='queued'?'차례를 기다리는 중':j.auto&&on?'렌더 중이라 잠시 멈췄습니다':j.paused&&on?'일시정지':j.msg;
+ const key='d'+j.id;let ds=j.pick&&(document.getElementById(key)||Object.assign(driveSel(),{id:key}));
+ if(ds&&ds.options.length!==Math.max(1,usable().length))ds=Object.assign(driveSel(),{id:key});
+ return h('div',{className:'job '+(j.state==='waiting'||j.state==='error'?'wait':'')},
+  h('div',{className:'row'},h('div',{className:'grow'},h('b',{},name+' · '+j.title),h('div',{},st)),
+   on&&h('span',{className:'num'},pct.toFixed(0)+'%'),
+   ds,ds&&B('이 디스크 사용',act(()=>api('job',{id:j.id,action:'disk',drive:ds.value})),'p'),
+   on&&j.state!=='queued'&&B(j.paused?'계속':'일시정지',act(()=>api('job',{id:j.id,action:j.paused?'resume':'pause'}))),
+   on&&B('중지',act(()=>api('job',{id:j.id,action:'cancel'}))),
+   !on&&j.type==='restore'&&j.state==='done'&&B('작업 파일 열기',act(()=>api('open',{id:j.arch,mode:'work'})),'p'),
+   !on&&j.report.length>0&&B('확인할 파일',()=>dlg(h('h1',{},'확인할 파일'),h('div',{className:'list'},j.report.slice(0,500).map(x=>h('div',{},x))))),
+   !on&&B('닫기',act(()=>api('job',{id:j.id,action:'clear'})))),
+  on&&h('div',{className:'bar'},h('i',{style:`width:${pct}%`})))}))}
+function dlg(...k){const d=$('#dlg');d.replaceChildren(...k.flat(9).filter(Boolean),h('div',{className:'row',style:'justify-content:flex-end;margin-top:18px'},B('닫기',()=>d.close())));if(!d.open)d.showModal()}
+function rootBox(){const i=h('input',{className:'grow',value:S.root,ariaLabel:'작업 폴더'});return h('div',{className:'row'},i,B('이 폴더로 정하기',act(()=>api('root',{path:i.value}))),B(S.scanning?'검사 중…':'다시 검사',act(()=>api('scan'))))}
+function home(){const s=S.scan,o=[h('h1',{},'홈'),h('p',{className:'sub'},'작업 폴더'),rootBox()];
+ if(!S.ffmpeg)o.push(h('div',{className:'msg w'},'ffmpeg.exe가 없어 이미지를 압축하지 못합니다. 프로그램과 같은 폴더에 넣어 주세요.'));
+ if(S.scanErr)o.push(h('div',{className:'msg w'},S.scanErr));
+ if(!s){o.push(h('div',{className:'msg'},S.scanning?'폴더를 검사하고 있습니다. 파일은 읽기만 합니다.':'작업 폴더를 정하면 검사를 시작합니다.'));return o}
+ const best={};s.suggest.forEach(x=>best[x.rel]=Math.max(best[x.rel]||0,x.mode==='all'?0:x.bytes));const can=Object.values(best).reduce((a,b)=>a+b,0);
+ o.push(h('div',{className:'nums'},[['PC 남은 용량',sz(S.free)+' / '+sz(S.total)],['작업 폴더',sz(s.bytes)],['지금 확보할 수 있는 용량',sz(can)]].map(([a,b])=>h('div',{},h('span',{className:'sub'},a),h('b',{className:'num'},b)))),
+ h('div',{className:'bar'},h('i',{style:`width:${S.total?(1-S.free/S.total)*100:0}%`})),
+ h('div',{className:'row',style:'margin-top:20px'},B('정리 시작',()=>{tab='clean';draw()},'p'),h('span',{className:'sub'},`파일 ${nf(s.files)}개, ${s.when} 검사${s.warn?`, 읽지 못한 항목 ${s.warn}개`:''}`)),
+ h('h2',{},'거래처별 사용량'),h('table',{},s.clients.slice(0,30).map(c=>h('tr',{},h('td',{className:'pathc',style:'width:30%'},c.name),h('td',{style:'width:40%'},h('div',{className:'bar'},h('i',{style:`width:${c.bytes/(s.clients[0].bytes||1)*100}%`}))),h('td',{className:'r num'},sz(c.bytes)),h('td',{className:'r num sub'},'렌더 '+sz(c.kinds.render||0))))));return o}
+function clean(){const s=S.scan,o=[h('h1',{},'정리 제안'),h('p',{className:'sub'},'옮겨도 안전한 것부터 보여줍니다. 백업해도 PC 원본은 그대로이고, 삭제는 보관함에서 따로 승인합니다.')];
+ if(!s){o.push(h('div',{className:'msg'},'홈에서 작업 폴더를 먼저 검사해 주세요.'));return o}
+ if(!s.suggest.length){o.push(h('div',{className:'msg'},'지금은 정리할 것이 없습니다. 기준 날짜는 폴더 설정에서 바꿀 수 있습니다.'));return o}
+ const ds=driveSel(),sum=h('b',{}),go=B('선택한 항목 백업',act(async()=>{const items=[...sel].map(k=>{const[a,b]=k.split('\n');return{Rel:a,Mode:b}});await api('backup',{items,drive:ds.value});sel.clear();toast('백업을 시작했습니다')}),'p');
+ const upd=()=>{let b=0;s.suggest.forEach(x=>sel.has(x.rel+'\n'+x.mode)&&(b+=x.bytes));sum.textContent=sel.size?`${sel.size}개, ${sz(b)}`:'항목을 골라 주세요';go.disabled=!sel.size||!ds.value};
+ o.push(h('div',{className:'row',style:'margin:16px 0'},h('span',{className:'grow'},sum),ds,go),h('table',{},h('tr',{},h('th'),h('th',{},'프로젝트'),h('th',{},'대상'),h('th',{},'이유'),h('th',{className:'r'},'파일'),h('th',{className:'r'},'용량')),
+ s.suggest.map(x=>{const k=x.rel+'\n'+x.mode,other=x.rel+'\n'+(x.mode==='all'?'render':'all'),did=S.archives.some(a=>a.title===x.rel&&a.mode===x.mode&&a.done);
+  const c=h('input',{type:'checkbox',checked:sel.has(k),ariaLabel:x.rel+' '+modeName[x.mode],onchange:()=>{if(c.checked){sel.add(k);if(x.mode==='all'){sel.delete(x.rel+'\nrender');sel.delete(x.rel+'\ncache')}else sel.delete(x.rel+'\nall')}else sel.delete(k);draw()}});
+  return h('tr',{},h('td',{},c),h('td',{className:'pathc'},x.rel),h('td',{},h('span',{className:'tag'},modeName[x.mode]),did&&h('span',{className:'tag ok'},'백업됨')),h('td',{className:'sub'},x.reason),h('td',{className:'r num'},nf(x.files)),h('td',{className:'r num'},sz(x.bytes)))})));upd();return o}
+function vault(){const i=h('input',{className:'grow',placeholder:'거래처, 프로젝트, 파일 이름, 메모로 찾기',value:q,ariaLabel:'보관함 검색'});
+ const go=async()=>{q=i.value.trim();found=q?await api('search',{q}):null;draw()};i.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)go()};
+ const list=found?found.map(f=>({...S.archives.find(a=>a.id===f.id)||f,match:f.match})):S.archives;
+ return[h('h1',{},'보관함'),h('p',{className:'sub'},'디스크를 꽂지 않아도 무엇이 어디 있는지 찾을 수 있습니다.'),h('div',{className:'row',style:'margin:14px 0'},i,B('찾기',go),q&&B('전체 보기',()=>{q='';found=null;draw()})),
+ list.length?list.map(a=>{const im=h('img',{src:`/thumb/${a.id}?t=${T}`,alt:'',loading:'lazy',onerror:()=>im.replaceWith('이미지 없음')});
+ return h('div',{className:'arch'},h('div',{className:'th'},im),h('div',{className:'grow'},h('b',{className:'pathc'},a.title),' ',h('span',{className:'tag'},modeName[a.mode]),' ',!a.done?h('span',{className:'tag w'},'백업이 덜 끝남'):a.have<a.copies?h('span',{className:'tag w'},`사본 ${a.have}/${a.copies}개`):h('span',{className:'tag ok'},'백업 완료'),
+  h('p',{className:'num'},`${a.disks.join(', ')||'디스크 없음'} · 파일 ${nf(a.files)}개 · `,a.done?`${sz(a.raw)} → ${sz(a.size)}${a.size<a.raw?` (${Math.round((1-a.size/a.raw)*100)}% 절약)`:''}`:sz(a.raw)),
+  h('p',{className:'sub'},`${a.created}${a.deleted?` · PC에서 ${nf(a.deleted)}개 삭제함`:''}${a.skipped?` · 백업하지 못한 항목 ${a.skipped}개`:''}${a.note?' · '+a.note:''}`),a.match&&a.match.map(m=>h('p',{className:'sub pathc'},m))),
+  h('div',{className:'row',style:'justify-content:flex-end;max-width:330px'},!a.done?B('이어하기',act(()=>api('continue',{id:a.id})),'p'):[B('작업 재개',()=>restore(a),'p'),a.have<a.copies&&B('두 번째 사본',()=>copy2(a)),B('PC 원본 삭제',()=>del(a))],B('메모',()=>note(a)),B('폴더 열기',act(()=>api('open',{id:a.id})))))}):h('div',{className:'msg'},q?'찾는 항목이 없습니다.':'아직 보관한 프로젝트가 없습니다.')]}
+async function restore(a){const f=await api('folders',{id:a.id});const s=h('select',{style:'max-width:100%'},h('option',{value:''},`전체 (파일 ${nf(a.files)}개)`),f.folders.filter(x=>x.rel).map(x=>h('option',{value:x.rel},`${x.rel} (${nf(x.files)}개, ${sz(x.bytes)})`))),t=h('input',{placeholder:a.root,style:'width:100%'});
+ dlg(h('h1',{},'작업 재개'),h('p',{},`${a.title}을 되돌립니다. 이미 있는 파일은 덮어쓰지 않습니다.`),h('div',{className:'form'},'되돌릴 폴더',s,'다른 위치에 복원',t),h('p',{className:'sub'},'위치를 비워 두면 원래 자리로 돌아가 Max와 AE 링크가 그대로 이어집니다.'),B('복원 시작',act(async()=>{await api('restore',{id:a.id,prefix:s.value,target:t.value.trim()});$('#dlg').close()}),'p'))}
+function copy2(a){const ds=driveSel();dlg(h('h1',{},'두 번째 사본 만들기'),h('p',{},`${a.disks.join(', ')} 디스크와 새 디스크를 함께 꽂아 주세요.`),h('div',{className:'row',style:'margin:14px 0'},ds,B('사본 만들기',act(async()=>{await api('copy',{id:a.id,drive:ds.value});$('#dlg').close()}),'p')))}
+function note(a){const i=h('input',{value:a.note,style:'width:100%',placeholder:'예: 거래처 요청, Max와 V-Ray 버전'});dlg(h('h1',{},'메모'),i,h('p'),B('저장',act(async()=>{await api('note',{id:a.id,note:i.value});$('#dlg').close()}),'p'))}
+async function del(a){let p;try{p=await api('deletable',{id:a.id})}catch(e){return}
+ const keep=Object.entries(p.keep),c=h('input',{type:'checkbox',id:'okdel'}),b=B(`PC에서 ${nf(p.files)}개 삭제`,act(async()=>{b.disabled=true;const r=await api('delete',{id:a.id,token:p.token});$('#dlg').close();toast(`${nf(r.files)}개를 삭제해 ${sz(r.bytes)}를 확보했습니다`)}),'d');b.disabled=true;c.onchange=()=>b.disabled=!c.checked;
+ dlg(h('h1',{},'PC 원본 삭제'),p.files?[h('p',{},`디스크에서 확인한 파일 ${nf(p.files)}개(${sz(p.bytes)})를 PC에서 완전히 삭제합니다. 휴지통에 남지 않습니다.`),h('div',{className:'list'},p.sample.map(x=>h('div',{},x)),p.files>p.sample.length&&h('div',{},`외 ${nf(p.files-p.sample.length)}개`))]:h('div',{className:'msg'},'지금 삭제할 수 있는 파일이 없습니다.'),
+ keep.length>0&&h('div',{},h('b',{},'PC에 남기는 파일'),keep.map(([k,n])=>h('p',{className:'sub'},`${k}: ${nf(n)}개`))),
+ p.files>0&&h('div',{className:'row',style:'margin-top:16px'},c,h('label',{htmlFor:'okdel',className:'grow'},'목록을 확인했고 삭제를 승인합니다'),b))}
+function disks(){return[h('h1',{},'디스크'),h('h2',{},'지금 꽂힌 디스크'),S.mounts.length?h('table',{},S.mounts.map(m=>h('tr',{},h('td',{},h('b',{},m.label||'등록 안 됨'),h('div',{className:'sub'},`${m.path} ${m.name} ${m.fs}`)),h('td',{className:'num'},`${sz(m.free)} 남음 / ${sz(m.total)}`),h('td',{className:'r'},m.bad?h('span',{className:'sub'},m.bad):m.disk?B('이 디스크에서 목록 가져오기',act(async()=>{const r=await api('import',{drive:m.path});toast(`보관 기록 ${r.added}개를 가져왔습니다`)})):B('SID 디스크로 등록',act(()=>api('register',{drive:m.path})),'p'))))):h('div',{className:'msg'},'꽂힌 외장 디스크가 없습니다.'),
+ h('h2',{},'등록한 디스크'),S.disks.length?h('table',{},S.disks.map(d=>h('tr',{},h('td',{},h('b',{},d.label)),h('td',{className:'sub pathc'},S.archives.filter(a=>a.disks.includes(d.label)).map(a=>a.title).join(', ')||'비어 있음'),h('td',{className:'r num'},`${sz(d.free)} 남음`),h('td',{className:'r sub num'},'마지막 연결 '+d.seen)))):h('p',{className:'sub'},'등록하면 SID-01, SID-02 순서로 번호가 붙습니다. 디스크의 기존 파일은 그대로 둡니다.')]}
+function backupOne(r){const ds=driveSel(),m=h('select',{},['all','render','cache'].map(k=>h('option',{value:k},modeName[k])));dlg(h('h1',{},'백업'),h('p',{className:'pathc'},r),h('div',{className:'form'},'대상',m,'디스크',ds),h('p',{className:'sub'},'PC 원본은 그대로 남습니다.'),B('백업 시작',act(async()=>{await api('backup',{items:[{Rel:r,Mode:m.value}],drive:ds.value});$('#dlg').close()}),'p'))}
+function setview(){const box=h('div',{},'불러오는 중…');api('tree',{rel}).then(t=>{
+ const own=t.own||{},par=rel?t.parent:{pinned:false,days:60,compress:'fast',copies:0,bundleGB:10};
+ const cn={none:'안 함',fast:'빠르게',max:'최대(느림)'},pn=v=>v?'끔(고정)':'켬',kn=v=>v?`디스크 ${v}개`:'자동';
+ const pick=(key,opts,fmt)=>h('select',{'data-k':key},h('option',{value:''},(rel?'위 설정 따름: ':'기본값: ')+fmt(par[key])),opts.map(([v,l])=>h('option',{value:String(v),selected:own[key]===v},l)));
+ const f={pinned:pick('pinned',[[false,'켬'],[true,'끔(고정)']],pn),compress:pick('compress',Object.entries(cn),v=>cn[v]),copies:pick('copies',[[0,'자동'],[1,'디스크 1개'],[2,'디스크 2개']],kn),days:h('input',{type:'number',min:1,max:3650,value:own.days??'',placeholder:par.days+'일'}),bundleGB:h('input',{type:'number',min:.1,max:500,step:.1,value:own.bundleGB??'',placeholder:par.bundleGB+'GB'})};
+ const save=act(async()=>{const s={};if(f.pinned.value)s.pinned=f.pinned.value==='true';if(f.compress.value)s.compress=f.compress.value;if(f.copies.value)s.copies=+f.copies.value;if(f.days.value)s.days=+f.days.value;if(f.bundleGB.value)s.bundleGB=+f.bundleGB.value;await api('settings',{rel,settings:s});toast('저장했습니다')});
+ const goTo=r=>{rel=r;draw()},parts=rel?rel.split('/'):[];
+ box.replaceChildren(h('div',{className:'row'},B('전체',()=>goTo('')),parts.map((p,i)=>['›',B(p,()=>goTo(parts.slice(0,i+1).join('/')))])),
+ h('div',{className:'form'},'정리 제안',f.pinned,'렌더 정리 기준(일)',f.days,'이미지 압축',f.compress,'사본 수',f.copies,'묶음 최대 크기(GB)',f.bundleGB),h('div',{className:'row'},B('저장',save,'p'),h('span',{className:'sub'},'자동은 렌더 1개, 작업파일이 섞이면 2개입니다. 삭제 전 검증과 승인은 끌 수 없습니다.')),
+ h('h2',{},'안쪽 폴더'),t.nodes.length?h('table',{},t.nodes.map(n=>h('tr',{},h('td',{className:'pathc'},h('b',{},n.name),' ',n.own&&h('span',{className:'tag ok'},'따로 설정함'),' ',n.eff.pinned&&h('span',{className:'tag'},'고정')),h('td',{className:'sub'},`${n.eff.days}일 · 압축 ${cn[n.eff.compress]} · 사본 ${kn(n.eff.copies)}`),h('td',{className:'r num'},sz(n.bytes)),h('td',{className:'r'},B('백업',()=>backupOne(n.rel)),' ',B('설정',()=>goTo(n.rel)))))):h('p',{className:'sub'},S.scan?'안쪽 폴더가 없습니다.':'홈에서 먼저 검사해 주세요.'))}).catch(()=>{});
+ return[h('h1',{},'폴더 설정'),h('p',{className:'sub',style:'margin-bottom:16px'},'거래처, 프로젝트, 폴더마다 따로 정할 수 있습니다. 정하지 않은 것은 위 폴더를 따릅니다.'),box]}
+poll(true);setInterval(()=>poll(),1500);
+</script></body></html>
