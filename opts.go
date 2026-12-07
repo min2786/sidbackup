@@ -184,6 +184,9 @@ func (a *App) writeList(ar *Archive) {
 				seen[e.Rel] = true
 				rels = append(rels, e.Rel[len(ar.Rel)+1:])
 				when = max(when, x.Created.Format("2006-01-02"))
+				if x.Mode == modeIn && !contains(disks, "이 PC") {
+					disks = append(disks, "이 PC")
+				}
 				for _, d := range b.Disks {
 					if k := a.cfg.Disks[d]; k != nil && !contains(disks, k.Label) {
 						disks = append(disks, k.Label)

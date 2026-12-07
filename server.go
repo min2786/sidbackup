@@ -18,7 +18,7 @@ import (
 //go:embed ui
 var uiFS embed.FS
 
-const version = "0.2.1"
+const version = "0.3.0"
 
 type archView struct {
 	ID      string           `json:"id"`
@@ -75,6 +75,9 @@ func (a *App) view(ar *Archive) archView { // a.mu 필요
 			}
 		}
 	}
+	if ar.Mode == modeIn {
+		v.Disks = []string{"이 PC"}
+	}
 	sort.Strings(v.Disks)
 	ar.cache = &v
 	return v
@@ -90,6 +93,7 @@ type req struct {
 		Opt       *Options
 	}
 	Opt      *Options
+	Drop     bool
 	Settings Settings
 	Prefs    map[string]bool
 }
@@ -300,7 +304,17 @@ func (a *App) handler(host string) http.Handler {
 			}
 		}
 		var errs []string
+		ready := []string{} // 이미 줄여 두어 원본만 지우면 되는 것
 		for _, it := range q.Items {
+			if it.Opt != nil && it.Opt.Place == "c" {
+				j, ar, err := a.createShrink(it.Rel, it.Opt)
+				if err != nil {
+					errs = append(errs, err.Error())
+				} else if j == nil {
+					ready = append(ready, ar.ID)
+				}
+				continue
+			}
 			if _, err := a.createBackup(it.Rel, it.Mode, id, it.Opt); err != nil {
 				errs = append(errs, err.Error())
 			}
@@ -308,7 +322,7 @@ func (a *App) handler(host string) http.Handler {
 		if len(errs) > 0 {
 			return nil, errors.New(strings.Join(errs, "\n"))
 		}
-		return nil, nil
+		return map[string]any{"ready": ready}, nil
 	})
 	withArch := func(q *req, f func(*Archive) error) (any, error) {
 		a.mu.Lock()
@@ -326,6 +340,10 @@ func (a *App) handler(host string) http.Handler {
 	}
 	api("continue", func(q *req) (any, error) {
 		return withArch(q, func(ar *Archive) error {
+			if ar.Mode == modeIn {
+				a.addJob(&Job{Type: "shrink", Arch: ar.ID, Title: ar.Title, End: "a"})
+				return nil
+			}
 			j := &Job{Type: "backup", Arch: ar.ID, Title: ar.Title}
 			for _, b := range ar.Bundles {
 				j.Total += b.Raw * 2
@@ -353,7 +371,7 @@ func (a *App) handler(host string) http.Handler {
 					return errors.New("잘못된 요청입니다")
 				}
 			}
-			a.addJob(&Job{Type: "restore", Arch: ar.ID, Title: ar.Title, prefix: q.Prefix, target: q.Target, what: q.What, picks: q.Picks, from: q.From, to: q.To, keepMKV: q.Fmt == "m", skipDup: q.Dup == "s", fin: q.Fin})
+			a.addJob(&Job{Type: "restore", Arch: ar.ID, Title: ar.Title, prefix: q.Prefix, target: q.Target, what: q.What, picks: q.Picks, from: q.From, to: q.To, keepMKV: q.Fmt == "m", skipDup: q.Dup == "s", fin: q.Fin, drop: q.Drop})
 			return nil
 		})
 	})
@@ -413,6 +431,15 @@ func (a *App) handler(host string) http.Handler {
 			}
 		}
 		return out, nil
+	})
+	api("scenes", func(q *req) (any, error) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		ar := a.archives[q.ID]
+		if ar == nil {
+			return nil, errors.New("압축한 기록이 없습니다")
+		}
+		return sceneList(ar), nil
 	})
 	api("folders", func(q *req) (any, error) {
 		a.mu.Lock()

@@ -482,12 +482,11 @@ func opt(f func(*Options)) *Options { o := stdOptions(); f(o); return o }
 // 상세 설정 조합마다 백업, 승인 삭제, 복원이 원본과 같은지 본다.
 func TestOptions(t *testing.T) {
 	cases := map[string]*Options{
-		"표준":         stdOptions(),
-		"모두 폴더 그대로":  opt(func(o *Options) { o.Scope, o.Form = "a", "f" }),
-		"원본 그대로 폴더":  opt(func(o *Options) { o.Scope, o.Form, o.Seq, o.Alp, o.Dep, o.One = "a", "f", "o", "o", "o", "o" }),
-		"JXL 하나로":    opt(func(o *Options) { o.Scope, o.Unit, o.Split, o.Seq, o.Alp, o.Dep = "a", "p", "n", "x", "x", "x" }),
-		"작게 나누기":     opt(func(o *Options) { o.Split, o.SplitGB = "s", .1 }),
-		"이 PC에서 줄이기": opt(func(o *Options) { o.Place = "c" }),
+		"표준":        stdOptions(),
+		"모두 폴더 그대로": opt(func(o *Options) { o.Scope, o.Form = "a", "f" }),
+		"원본 그대로 폴더": opt(func(o *Options) { o.Scope, o.Form, o.Seq, o.Alp, o.Dep, o.One = "a", "f", "o", "o", "o", "o" }),
+		"JXL 하나로":   opt(func(o *Options) { o.Scope, o.Unit, o.Split, o.Seq, o.Alp, o.Dep = "a", "p", "n", "x", "x", "x" }),
+		"작게 나누기":    opt(func(o *Options) { o.Split, o.SplitGB = "s", .1 }),
 	}
 	for name, o := range cases {
 		t.Run(name, func(t *testing.T) {

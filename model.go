@@ -261,6 +261,11 @@ func safeRel(s string) bool {
 func (a *App) saveCfg() error { return writeJSON(filepath.Join(a.dir, "config.json"), &a.cfg) }
 func (a *App) saveArchive(ar *Archive) error {
 	ar.cache = nil
+	if ar.Mode == modeIn && exists(filepath.Dir(infoPath(ar))) {
+		if err := writeJSON(infoPath(ar), ar); err != nil {
+			return err
+		}
+	}
 	return writeJSON(filepath.Join(a.dir, "catalog", ar.ID+".json"), ar)
 }
 

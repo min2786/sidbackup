@@ -100,11 +100,17 @@ func (a *App) jobHist(j *Job) {
 				Pair{"복원한 것", map[string]string{"": "전부 다", "a": "전부 다", "s": "시퀀스만", "w": "작업파일만", "p": "직접 고른 폴더"}[j.what]}, Pair{"복원한 곳", where})
 		} else {
 			h.Sum = fmt.Sprintf("%s를 %s로 저장했습니다", human(uint64(v.Raw)), human(uint64(v.Size)))
+			if j.Type == "shrink" {
+				h.Sum = fmt.Sprintf("%s를 %s로 줄였습니다", human(uint64(v.Raw)), human(uint64(v.Size)))
+			}
 			h.Rows = append(h.Rows, Pair{"파일", fmt.Sprintf("%d개, 묶음 %d개", v.Files, len(ar.Bundles))}, Pair{"저장한 곳", strings.Join(v.Disks, ", ")})
 			if ar.Opt != nil {
 				h.Rows = append(h.Rows, Pair{"설정", ar.Opt.summary()})
 			}
 		}
+	}
+	if j.Type == "restore" && h.Sum == "" {
+		h.Sum = human(uint64(j.Done)) + "를 되돌렸습니다"
 	}
 	switch h.State {
 	case "done":
@@ -134,7 +140,7 @@ func (a *App) histCSV(w io.Writer) { // a.mu 필요
 		for _, r := range h.Rows {
 			d = append(d, r.K+": "+r.V)
 		}
-		c.Write([]string{h.At.Format("2006-01-02"), h.At.Format("15:04"), map[string]string{"backup": "백업", "restore": "복원", "copy": "사본", "delete": "삭제"}[h.Kind], safe(h.Title),
+		c.Write([]string{h.At.Format("2006-01-02"), h.At.Format("15:04"), map[string]string{"backup": "백업", "shrink": "압축", "restore": "복원", "copy": "사본", "delete": "삭제"}[h.Kind], safe(h.Title),
 			map[string]string{"done": "완료", "warn": "확인 필요", "error": "실패", "canceled": "중지됨"}[h.State], safe(h.Sum), strings.Join(d, " / "), safe(strings.Join(h.Bad, " / "))})
 	}
 	c.Flush()

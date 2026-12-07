@@ -47,11 +47,17 @@ type Job struct {
 	Cur   string   `json:"cur"`   // 지금 필요한 디스크
 	End   string   `json:"end"`   // 끝난 뒤 할 일
 
+	Scenes []*Scene `json:"scenes,omitempty"` // 용량 줄이기: 씬별 상태
+	Frame  int      `json:"frame"`
+	Frames int      `json:"frames"`
+	Check  bool     `json:"check"` // 원본과 같은지 확인하는 중
+
 	disk, prefix, target string
 	what, fin            string
 	picks                []string
 	from, to             int
 	keepMKV, skipDup     bool
+	drop                 bool // 되돌린 뒤 줄인 파일 지우기
 	files                int
 	start                time.Time
 	log                  []Pair
@@ -82,6 +88,8 @@ func (a *App) worker() {
 		switch j.Type {
 		case "backup":
 			err = a.runBackup(j)
+		case "shrink":
+			err = a.runShrink(j)
 		case "restore":
 			err = a.runRestore(j)
 		case "copy":
@@ -424,7 +432,8 @@ func (a *App) createBackup(rel, mode, diskID string, opt *Options) (*Job, error)
 		return nil, errors.New("잘못된 요청입니다")
 	}
 	if opt != nil && opt.Place == "c" {
-		mode = "mkv"
+		j, _, err := a.createShrink(rel, opt)
+		return j, err
 	}
 	a.mu.Lock()
 	root := a.cfg.Root
@@ -570,6 +579,9 @@ func human(n uint64) string {
 
 func srcPath(ar *Archive, e *Entry) string { return filepath.Join(ar.Root, filepath.FromSlash(e.Rel)) }
 func bundlePath(mount string, ar *Archive, b *Bundle) string {
+	if ar.Mode == modeIn {
+		return ar.Root
+	}
 	return filepath.Join(mount, "SIDBackup", ar.dir(), b.Name)
 }
 
@@ -833,7 +845,7 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 			if dir != "" {
 				c = dir + "/" + c
 			}
-			if k := strings.ToLower(c); !used[k] {
+			if k := strings.ToLower(c); !used[k] && !(ar.Mode == modeIn && exists(filepath.Join(ar.Root, filepath.FromSlash(c)))) {
 				used[k] = true
 				return c
 			}
@@ -936,6 +948,7 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 			if m.W != run[0].m.W || m.H != run[0].m.H || m.Color != run[0].m.Color || m.Depth != run[0].m.Depth {
 				return nil, errPNGUnsupported
 			}
+			a.set(j, func() { j.Frame, j.Frames, j.Check = n+1, len(run), false })
 			pix[n], metas[n] = sum(raw), m
 			orig += run[n].e.Size
 			return raw, nil
@@ -945,6 +958,7 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 				if err := a.gate(j); err != nil {
 					return err
 				}
+				a.set(j, func() { j.Frame, j.Frames, j.Check = n+1, len(run), true })
 				if sum(unpackFrame(method, run[0].m, raw)) != pix[n] {
 					return errors.New("픽셀이 원본과 다릅니다")
 				}
@@ -970,7 +984,8 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 			a.add(j, c.e.Size)
 		}
 	}
-	for _, c := range singles {
+	for n, c := range singles {
+		a.set(j, func() { j.Frame, j.Frames, j.Check = n+1, len(singles), false })
 		if c.e.Size < 16<<10 {
 			continue
 		}
@@ -1026,6 +1041,8 @@ func (j *Job) wants(e *Entry) bool {
 		return e.Kind == "render" && (j.to == 0 || (n >= j.from && n <= j.to))
 	case "w":
 		return e.Kind == "work"
+	case "m":
+		return contains(j.picks, sceneKey(e))
 	case "p":
 		for _, p := range j.picks {
 			if relDir(e.Rel) == p {
@@ -1099,9 +1116,10 @@ func (a *App) runRestore(j *Job) error {
 	if free := freeOf(root); uint64(float64(total)*1.1)+500<<20 > free && total > 0 {
 		return fmt.Errorf("PC 공간이 부족합니다. 약 %s가 필요한데 %s 남았습니다", human(uint64(float64(total)*1.1)+500<<20), human(free))
 	}
-	fails := 0
+	fails, failed := 0, map[string]bool{}
 	fail := func(e *Entry, err error) {
 		fails++
+		failed[e.Rel] = true
 		a.set(j, func() { j.Report = append(j.Report, e.Rel+": "+err.Error()) })
 	}
 	var base int64
@@ -1113,6 +1131,10 @@ func (a *App) runRestore(j *Job) error {
 			a.set(j, func() { j.Cur = l })
 		}
 		for {
+			if ar.Mode == modeIn {
+				mount = ar.Root
+				break
+			}
 			if mount, disk = a.mountOf(w.b.Disks...); mount != "" {
 				break
 			}
@@ -1130,7 +1152,11 @@ func (a *App) runRestore(j *Job) error {
 				return err
 			}
 		}
-		a.running(j, fmt.Sprintf("%s 디스크에서 복원 중 (%d/%d)", a.label(disk), n+1, len(ws)))
+		if ar.Mode == modeIn {
+			a.running(j, fmt.Sprintf("%s 되돌리는 중 (%d/%d)", sceneName(ar, w.es[0]), n+1, len(ws)))
+		} else {
+			a.running(j, fmt.Sprintf("%s 디스크에서 복원 중 (%d/%d)", a.label(disk), n+1, len(ws)))
+		}
 		if err := a.restoreBundle(j, w.b, w.es, bundlePath(mount, ar, w.b), root, fail); err != nil {
 			if j.ctx.Err() != nil {
 				return err
@@ -1154,7 +1180,13 @@ func (a *App) runRestore(j *Job) error {
 			}
 		}
 	}
-	err := a.saveArchive(ar)
+	if ar.Mode == modeIn && root == ar.Root {
+		a.afterBack(j, ar, failed)
+	}
+	var err error
+	if a.archives[ar.ID] != nil {
+		err = a.saveArchive(ar)
+	}
 	if root == ar.Root {
 		a.writeList(ar)
 	}
@@ -1294,7 +1326,11 @@ func (a *App) restoreBundle(j *Job, b *Bundle, es []*Entry, path, root string, f
 		file := filepath.Join(tmp, "x"+filepath.Ext(mem))
 		finished := map[*Entry]bool{}
 		err := func() error {
-			if err := extract(open, mem, file); err != nil {
+			if b.Folder { // 이미 파일로 있으면 복사하지 않는다
+				if file = filepath.Join(path, filepath.FromSlash(mem)); !exists(file) {
+					return errors.New("줄인 파일이 없습니다. 외장으로 백업했다면 먼저 그 작업을 복원해 주세요")
+				}
+			} else if err := extract(open, mem, file); err != nil {
 				return err
 			}
 			return a.decodeRaw(j.ctx, file, coded(g[0].Method, m0), frames, func(_ int, buf []byte) error {
@@ -1324,7 +1360,9 @@ func (a *App) restoreBundle(j *Job, b *Bundle, es []*Entry, path, root string, f
 				return nil
 			})
 		}()
-		os.Remove(file)
+		if !b.Folder {
+			os.Remove(file)
+		}
 		if j.ctx.Err() != nil {
 			return j.ctx.Err()
 		}
@@ -1520,7 +1558,7 @@ func (a *App) deletePlan(id string) (*DeletePlan, error) {
 		return nil, errors.New("보관 기록이 없습니다")
 	}
 	for _, j := range a.jobs {
-		if j.Arch == id && j.active() {
+		if j.Arch == id && j.active() && j.Type != "shrink" { // 줄이는 중에도 다 줄인 씬은 지울 수 있다
 			return nil, errors.New("이 보관의 작업이 진행 중입니다")
 		}
 	}
@@ -1530,6 +1568,10 @@ func (a *App) deletePlan(id string) (*DeletePlan, error) {
 		why := ""
 		if !b.Done {
 			why = "아직 백업이 끝나지 않음"
+		} else if ar.Mode == modeIn {
+			if !stored(ar.Root, b) {
+				why = "줄인 파일을 찾을 수 없음"
+			}
 		} else if len(b.Disks) < ar.Copies {
 			why = fmt.Sprintf("사본이 %d개 필요함(지금 %d개)", ar.Copies, len(b.Disks))
 		} else {

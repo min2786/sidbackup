@@ -126,6 +126,7 @@ type Project struct {
 	Free    int64  `json:"free"` // 작업파일을 남기고 정리하면 되찾는 용량
 	Files   int    `json:"files"`
 	Renders int    `json:"renders"`
+	Seq     int64  `json:"seq"` // 제자리에서 줄일 수 있는 PNG 시퀀스
 	Days    int    `json:"days"`
 	Old     bool   `json:"old"`
 }
@@ -142,6 +143,7 @@ type ScanResult struct {
 	Clients  []*Client  `json:"clients"`
 	Warn     int        `json:"warn"`
 	dirs     map[string]*dirStat
+	infos    []string
 }
 type dirStat struct {
 	bytes int64
@@ -205,6 +207,10 @@ func buildScan(root string, cfg *Config, now time.Time) (*ScanResult, error) {
 			g = &Project{Rel: pr}
 			projs[pr] = g
 		}
+		if isInfo(filepath.Base(f.Rel)) {
+			r.infos = append(r.infos, f.Rel)
+			continue
+		}
 		last[pr] = max(last[pr], f.MTime)
 		if cfg.effective(relDir(f.Rel)).Pinned {
 			continue
@@ -213,6 +219,9 @@ func buildScan(root string, cfg *Config, now time.Time) (*ScanResult, error) {
 		g.Files++
 		if f.Kind == "render" {
 			g.Renders++
+			if strings.EqualFold(filepath.Ext(f.Rel), ".png") {
+				g.Seq += f.Size
+			}
 		}
 		if f.Kind != "work" && f.Kind != "texture" {
 			g.Free += f.Size
@@ -255,6 +264,11 @@ func (a *App) startScan() {
 	a.mu.Unlock()
 	go func() {
 		r, err := buildScan(cfg.Root, &cfg, time.Now())
+		if err == nil {
+			for _, p := range r.infos {
+				a.adopt(cfg.Root, p)
+			}
+		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.scanning = false
