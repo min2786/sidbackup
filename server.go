@@ -18,7 +18,7 @@ import (
 //go:embed ui
 var uiFS embed.FS
 
-const version = "0.3.0"
+const version = "0.4.0"
 
 type archView struct {
 	ID      string           `json:"id"`
@@ -295,12 +295,11 @@ func (a *App) handler(host string) http.Handler {
 			if it.Opt != nil {
 				it.Mode = "all"
 			}
-			if it.Mode != "mkv" && (it.Opt == nil || it.Opt.Place != "c") {
+			if id == "" && it.Mode != "mkv" && (it.Opt == nil || it.Opt.Place != "c") {
 				var err error
 				if id, err = a.register(q.Drive); err != nil {
 					return nil, err
 				}
-				break
 			}
 		}
 		var errs []string

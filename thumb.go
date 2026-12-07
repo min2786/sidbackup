@@ -104,7 +104,7 @@ func (a *App) makeThumbs(ar *Archive) {
 	os.MkdirAll(dir, 0o755)
 	best, score := 0, -1
 	for i, e := range frames(files, 10) {
-		b, s, err := thumbOf(srcPath(ar, e), 640)
+		b, s, err := thumbOf(srcPath(ar, e), 1280)
 		if err != nil || os.WriteFile(filepath.Join(dir, fmt.Sprintf("%s-%d.jpg", ar.ID, i)), b, 0o644) != nil {
 			continue
 		}
@@ -135,7 +135,7 @@ func (a *App) projThumb(rel string) string {
 	root := a.cfg.Root
 	a.mu.Unlock()
 	h := sha256.Sum256([]byte(root + "|" + rel))
-	p := filepath.Join(a.dir, "pthumb", hex.EncodeToString(h[:8])+".jpg")
+	p := filepath.Join(a.dir, "pthumb", hex.EncodeToString(h[:8])+"-L.jpg")
 	if _, err := os.Stat(p); err == nil {
 		return p
 	}
@@ -145,7 +145,7 @@ func (a *App) projThumb(rel string) string {
 	}
 	var keep []byte
 	for _, e := range frames(files, 3) {
-		b, s, err := thumbOf(filepath.Join(root, filepath.FromSlash(e.Rel)), 640)
+		b, s, err := thumbOf(filepath.Join(root, filepath.FromSlash(e.Rel)), 1280)
 		if err != nil {
 			continue
 		}

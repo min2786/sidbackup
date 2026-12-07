@@ -1670,7 +1670,11 @@ func (a *App) deleteFiles(id, token string) (int, int64, error) {
 		a.logf("삭제 %s", path)
 	}
 	a.writeList(ar)
-	a.addHist(&Hist{Kind: "delete", Arch: id, Title: ar.Title, At: time.Now(), State: "done", Sum: "PC에서 " + human(uint64(bytes)) + "를 확보했습니다",
+	got := bytes
+	if v := a.view(ar); ar.Mode == modeIn && v.Raw > 0 { // 줄인 파일만큼은 PC에 남는다
+		got -= int64(float64(bytes) * float64(v.Size) / float64(v.Raw))
+	}
+	a.addHist(&Hist{Kind: "delete", Arch: id, Title: ar.Title, Bytes: got, At: time.Now(), State: "done", Sum: "PC에서 " + human(uint64(bytes)) + "를 확보했습니다",
 		Rows: []Pair{{"삭제한 파일", fmt.Sprintf("%d개, %s", n, human(uint64(bytes)))}, {"백업 위치", strings.Join(a.view(ar).Disks, ", ")}, {"보관 목록", listName}},
 		Log:  []Pair{{time.Now().Format("15:04"), "사용자가 목록을 확인하고 승인함"}}})
 	return n, bytes, a.saveArchive(ar)

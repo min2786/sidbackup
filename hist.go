@@ -29,6 +29,7 @@ type Hist struct {
 	Rows  []Pair    `json:"rows"`
 	Log   []Pair    `json:"log"`
 	Bad   []string  `json:"bad"`
+	Bytes int64     `json:"bytes,omitempty"` // PC에서 되찾은 용량. 다시 쓰게 되면 음수
 }
 
 func (a *App) loadHist() {
@@ -85,6 +86,9 @@ func (a *App) jobHist(j *Job) {
 	h := &Hist{Kind: j.Type, Arch: j.Arch, Title: j.Title, At: j.start, State: j.State, Log: j.log, Bad: append([]string{}, j.Report...)}
 	if h.State == "done" && len(h.Bad) > 0 {
 		h.State = "warn"
+	}
+	if j.Type == "restore" && h.State != "error" && j.target == "" {
+		h.Bytes = -j.Done
 	}
 	end := time.Now()
 	h.Rows = []Pair{{"걸린 시간", fmt.Sprintf("%s (%s ~ %s)", dur(end.Sub(j.start)), j.start.Format("15:04"), end.Format("15:04"))}}

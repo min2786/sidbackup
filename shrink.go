@@ -38,6 +38,9 @@ type Scene struct {
 func sceneName(ar *Archive, e *Entry) string {
 	r := strings.TrimPrefix(strings.TrimSuffix(e.Rel, path.Ext(e.Rel)), ar.Rel+"/")
 	if n := strings.TrimRight(strings.TrimRight(r, "0123456789"), " _-."); n != "" && !strings.HasSuffix(n, "/") {
+		if d := relDir(n); d != "" && path.Base(d) == path.Base(n) { // SC01/SC01 은 SC01 로
+			return d
+		}
 		return n
 	}
 	if d := relDir(r); d != "" {
