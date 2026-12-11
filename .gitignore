@@ -4,3 +4,5 @@ dist-setup/
 *.syso
 sid.rc
 shot/
+bin/*.exe
+win/target/

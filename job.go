@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"time"
@@ -89,17 +90,26 @@ func (a *App) worker() {
 			continue
 		}
 		a.set(j, func() { j.State, j.start = "running", time.Now(); j.step("시작") })
+		a.logf("[%s] %s 시작", j.Type, j.Title)
 		var err error
-		switch j.Type {
-		case "backup":
-			err = a.runBackup(j)
-		case "shrink":
-			err = a.runShrink(j)
-		case "restore":
-			err = a.runRestore(j)
-		case "copy":
-			err = a.runCopy(j)
-		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					a.logf("[%s] %s 멈춤: %v\n%s", j.Type, j.Title, r, debug.Stack())
+					err = fmt.Errorf("프로그램 오류로 멈췄습니다. 로그를 보내 주세요: %v", r)
+				}
+			}()
+			switch j.Type {
+			case "backup":
+				err = a.runBackup(j)
+			case "shrink":
+				err = a.runShrink(j)
+			case "restore":
+				err = a.runRestore(j)
+			case "copy":
+				err = a.runCopy(j)
+			}
+		}()
 		a.set(j, func() {
 			j.Pick = false
 			switch {
@@ -122,7 +132,14 @@ func (a *App) worker() {
 		if j.Type == "restore" && j.State == "done" && j.Fin != "" {
 			a.openResult(j)
 		}
-		a.logf("[%s] %s %s: %s", j.Type, j.Title, j.State, j.Msg)
+		a.logf("[%s] %s %s: %s (%s, %s)", j.Type, j.Title, j.State, j.Msg, human(uint64(j.Total)), time.Since(j.start).Round(time.Second))
+		for i, r := range j.Report {
+			if i == 50 {
+				a.logf("  … 확인할 파일 %d개 더", len(j.Report)-50)
+				break
+			}
+			a.logf("  확인할 파일: %s", r)
+		}
 	}
 }
 

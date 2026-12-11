@@ -143,6 +143,7 @@ type App struct {
 	hist     []*Hist
 	upd      Update
 	restart  func() error
+	quit     func()
 }
 
 func newID() string {
@@ -273,15 +274,7 @@ func (a *App) saveArchive(ar *Archive) error {
 	return writeJSON(filepath.Join(a.dir, "catalog", ar.ID+".json"), ar)
 }
 
-func (a *App) logf(f string, v ...any) {
-	os.MkdirAll(a.dir, 0o755)
-	w, err := os.OpenFile(filepath.Join(a.dir, "log.txt"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return
-	}
-	defer w.Close()
-	fmt.Fprintf(w, "%s %s\n", time.Now().Format("2006-01-02 15:04:05"), fmt.Sprintf(f, v...))
-}
+func (a *App) logf(f string, v ...any) { logf(a.dir, f, v...) }
 
 // effective: 전체 기본값 → 거래처 → 프로젝트 → 폴더 순으로 덮어쓴다.
 func (c *Config) effective(rel string) Effective {

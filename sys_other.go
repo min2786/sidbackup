@@ -42,5 +42,7 @@ func hiddenDir(st os.FileInfo) bool              { return false }
 func startTray([]byte, func(), func())           {}
 func stopTray()                                  {}
 func trayTip(string)                             {}
-func closeWindow() bool                          { return false }
-func runWindow(url, dir string)                  {}
+
+const uiExe = "SIDBackupUI"
+
+func closeWindow() bool { return false }

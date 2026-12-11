@@ -18,7 +18,7 @@ import (
 //go:embed ui
 var uiFS embed.FS
 
-const version = "0.5.1"
+const version = "0.6.0"
 
 type archView struct {
 	ID      string           `json:"id"`
@@ -115,6 +115,9 @@ func (a *App) handler(host string) http.Handler {
 			v, err := f(&q)
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			if err != nil {
+				if name != "browse" && name != "estimate" {
+					a.logf("요청 %s 실패: %v", name, err)
+				}
 				w.WriteHeader(400)
 				json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 				return
@@ -275,6 +278,32 @@ func (a *App) handler(host string) http.Handler {
 		delete(a.more, q.Path)
 		a.scanN++
 		return nil, a.saveCfg()
+	})
+	// 화면 프로그램이 남기는 기록
+	api("log", func(q *req) (any, error) {
+		if len(q.Note) > 4000 {
+			q.Note = q.Note[:4000]
+		}
+		a.logf("[화면] %s", q.Note)
+		return nil, nil
+	})
+	api("quit", func(*req) (any, error) {
+		if a.quit != nil {
+			a.logf("화면에서 끝내기")
+			a.quit()
+		}
+		return nil, nil
+	})
+	api("openlogs", func(*req) (any, error) { openPath(logDir(a.dir)); return nil, nil })
+	// 오류 보고 파일: 로그와 설정을 묶어 바탕 화면에 저장한다
+	api("report", func(*req) (any, error) {
+		p, err := a.writeReport()
+		return map[string]string{"path": p}, err
+	})
+	// 아직 새 화면에 없는 기능(이력, 라벨, 상세 설정, 외장 복원)은 브라우저로 연다
+	api("web", func(q *req) (any, error) {
+		openPath("http://" + host + "/#" + a.token)
+		return nil, nil
 	})
 	api("dirs", func(*req) (any, error) {
 		a.mu.Lock()

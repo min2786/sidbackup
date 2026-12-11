@@ -48,6 +48,8 @@ Filename: "{app}\SID Backup.exe"; Description: "SID Backup 실행"; Flags: nowai
 [UninstallDelete]
 Type: files; Name: "{app}\SID Backup.exe.old"
 Type: files; Name: "{app}\SID Backup.exe.new"
+Type: files; Name: "{app}\SIDBackupUI.exe"
+Type: files; Name: "{app}\SIDBackupUI.exe.new"
 
 [Code]
 const RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
@@ -72,6 +74,7 @@ begin
   if SuppressibleMsgBox('SID Backup이 켜져 있습니다. 끄고 계속할까요?' + #13#10#13#10 + '백업이나 복원 중이라면 중단됩니다. 작업이 끝난 뒤에 하는 것이 좋습니다.', mbConfirmation, MB_YESNO, IDYES) = IDYES then
   begin
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im "SID Backup.exe"', '', SW_HIDE, ewWaitUntilTerminated, R);
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im "SIDBackupUI.exe"', '', SW_HIDE, ewWaitUntilTerminated, R);
     Sleep(2500);
     Result := not Running;
   end

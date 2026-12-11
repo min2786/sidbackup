@@ -6,24 +6,59 @@ on:
 permissions:
   contents: read
 jobs:
+  ffmpeg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - id: c
+        uses: actions/cache@v4
+        with:
+          path: ffout
+          key: ffmpeg-min-${{ hashFiles('tools/ffmpeg-min.sh') }}
+      - name: 작은 ffmpeg 만들기 (FFV1, 무손실 H.264 RGB, JPEG XL, PNG, MKV 만)
+        if: steps.c.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q mingw-w64 nasm cmake ninja-build pkg-config >/dev/null
+          tools/ffmpeg-min.sh "$PWD/ffout"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-min
+          path: ffout/
   windows:
+    needs: ffmpeg
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: false
-      - name: ffmpeg 받기 (무손실 H.264 RGB, JPEG XL 포함)
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: win
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-min
+          path: ffmin
+      - name: ffmpeg 넣기
         shell: bash
         run: |
-          curl -fsSL -o ff.zip https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip
-          mkdir ff && unzip -q ff.zip -d ff
           mkdir -p "dist/SID Backup"
-          cp ff/*/bin/ffmpeg.exe "dist/SID Backup/"
-          cp ff/*/LICENSE.txt "dist/SID Backup/ffmpeg-LICENSE.txt"
+          cp ffmin/ffmpeg.exe "dist/SID Backup/"
+          cp ffmin/ffmpeg-LICENSE.txt "dist/SID Backup/ffmpeg-LICENSE.txt"
+          ls -l "dist/SID Backup"
+          "dist/SID Backup/ffmpeg.exe" -hide_banner -encoders | grep -E "ffv1|libx264rgb|libjxl"
           echo "$(pwd -W)/dist/SID Backup" >> "$GITHUB_PATH"
+      - name: 화면 프로그램 (Rust)
+        shell: bash
+        run: |
+          cd win && cargo test --release && cargo build --release
+          cp target/release/SIDBackupUI.exe ../bin/
+          cp target/release/SIDBackupUI.exe "../dist/SID Backup/"
+          ls -l ../bin
       - name: 시험
         run: go test -v ./...
       - name: 빌드
@@ -32,7 +67,7 @@ jobs:
           printf '1 ICON "ui/a/sid.ico"\n' > sid.rc
           windres -O coff -o rsrc_windows_amd64.syso sid.rc
           go build -trimpath -ldflags "-s -w -H=windowsgui" -o "dist/SID Backup/SID Backup.exe" .
-          cat "$(go list -m -f '{{.Dir}}' github.com/jchv/go-webview2)/LICENSE" > "dist/SID Backup/webview-LICENSE.txt"
+          ls -l "dist/SID Backup"
           cp README.md "dist/SID Backup/읽어주세요.txt"
       - name: 켜지는지 확인
         shell: pwsh
@@ -46,25 +81,51 @@ jobs:
           if (-not $s.version -or -not $s.ffmpeg) { throw "상태 이상" }
           "버전 $($s.version)"
           Stop-Process -Id $p.Id
-      - name: 자체 창이 뜨는지 확인
+      - name: 화면이 뜨는지 확인 (작업 폴더에 시험 렌더)
         shell: pwsh
         run: |
           $env:SIDBACKUP_HOME = "$env:RUNNER_TEMP\sid3"
-          function Wins { @(Get-Process "SID Backup" -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -eq "SID Backup") }
-          function Shot($n) { Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object Drawing.Bitmap $b.Width,$b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save("$pwd\shot\$n.png") }
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          $w = "$([Environment]::GetFolderPath('Desktop'))\work"
+          foreach ($sc in "sc01","sc02") { $d = "$w\momos\261201_제품영상\render\$sc"; New-Item -ItemType Directory -Force $d | Out-Null
+            for ($i=0; $i -lt 30; $i++) { $b = New-Object Drawing.Bitmap 640,360; $g=[Drawing.Graphics]::FromImage($b)
+              $g.Clear([Drawing.Color]::FromArgb(195,219,58)); $g.FillEllipse([Drawing.Brushes]::White, 20+$i*12, 100, 140, 140)
+              $b.Save(("$d\{0:D4}.png" -f $i)); $g.Dispose(); $b.Dispose() } }
+          New-Item -ItemType Directory -Force "$w\규원테크\참고" | Out-Null; "x" | Out-File "$w\규원테크\참고\a.txt"
+          function Wins { @(Get-Process "SIDBackupUI" -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -eq "SID Backup") }
+          function Shot($n) { $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object Drawing.Bitmap $b.Width,$b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save("$pwd\shot\$n.png") }
           mkdir shot | Out-Null
           $exe = "dist/SID Backup/SID Backup.exe"
-          $p = Start-Process $exe -PassThru; Start-Sleep 20; Shot "open"
-          if ((Wins).Count -ne 1) { Get-Process "SID Backup" | Format-List Id,MainWindowTitle; throw "창이 하나가 아님" }
+          $p = Start-Process $exe -PassThru; Start-Sleep 12
+          if (-not (Test-Path "dist/SID Backup/SIDBackupUI.exe")) { throw "화면 프로그램을 꺼내지 못함" }
+          $ws = New-Object -ComObject WScript.Shell; $null = $ws.AppActivate("SID Backup"); Start-Sleep 1
+          $ws.SendKeys("{TAB}{TAB}{TAB}{TAB}{TAB}{TAB}{RIGHT}{RIGHT}"); Start-Sleep 1
+          Shot "1_folders"
+          if ((Wins).Count -ne 1) { Get-Process | Where-Object MainWindowTitle | Format-Table Name,MainWindowTitle; throw "창이 하나가 아님" }
           if (Get-Process msedge -ErrorAction SilentlyContinue) { throw "Edge가 열림" }
+          $m = (Wins)[0]; "화면 메모리 $([int]($m.WorkingSet64/1MB))MB, 엔진 $([int]((Get-Process 'SID Backup').WorkingSet64/1MB))MB"
           Start-Process $exe; Start-Sleep 4
           if ((Wins).Count -ne 1) { throw "다시 실행했을 때 창이 늘어남" }
+          # 엔진에 직접 줄이기를 시켜 작업 화면을 본다
+          $i = Get-Content "$env:SIDBACKUP_HOME\running.json" | ConvertFrom-Json; $h = @{ "X-Sid-Token" = $i.Token }
+          $s = Invoke-RestMethod -Method Post -Uri "http://$($i.Host)/api/state" -Headers $h -Body "{}"
+          $body = @{ items = @(@{ Root = $s.root; Rel = "momos/261201_제품영상"; Opt = @{ scope="w";seq="m";alp="m";dep="m";one="x";form="z";unit="s";place="c";split="a";splitGB=25;eff="f";end="a" } }); drive = "" } | ConvertTo-Json -Depth 5
+          Invoke-RestMethod -Method Post -Uri "http://$($i.Host)/api/backup" -Headers $h -Body ([Text.Encoding]::UTF8.GetBytes($body)) | Out-Null
+          Start-Sleep 2; $null = $ws.AppActivate("SID Backup"); Shot "2_job"
+          for ($k=0; $k -lt 60; $k++) { Start-Sleep 2; $s = Invoke-RestMethod -Method Post -Uri "http://$($i.Host)/api/state" -Headers $h -Body "{}"; if (-not ($s.jobs | Where-Object { $_.state -in "queued","running","waiting" })) { break } }
+          $s.jobs | Format-Table type,title,state,msg
+          if (($s.jobs | Where-Object state -ne "done").Count) { throw "줄이기 실패" }
+          Start-Sleep 3; Shot "3_done_ask"
+          $ws.SendKeys("{ESC}"); Start-Sleep 1; $ws.SendKeys("^2"); Start-Sleep 2; Shot "4_archives"
+          Invoke-RestMethod -Method Post -Uri "http://$($i.Host)/api/report" -Headers $h -Body "{}" | Format-List
+          Get-ChildItem "$env:SIDBACKUP_HOME\logs" | ForEach-Object { Get-Content $_.FullName }
           (Wins)[0].CloseMainWindow() | Out-Null; Start-Sleep 4
           if ((Wins).Count) { throw "창이 안 닫힘" }
           if ($p.HasExited) { throw "창을 닫으니 프로그램이 꺼짐" }
-          Start-Process $exe; Start-Sleep 10; Shot "again"
+          Start-Process $exe; Start-Sleep 6; Shot "5_again"
           if ((Wins).Count -ne 1) { throw "다시 열리지 않음" }
-          Stop-Process -Name "SID Backup" -Force
+          Stop-Process -Name "SID Backup","SIDBackupUI" -Force
+          Remove-Item -Recurse -Force $w
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -88,7 +149,7 @@ jobs:
           $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
           function Install { $p = Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait -PassThru; if ($p.ExitCode) { throw "설치 실패 $($p.ExitCode)" } }
           Install
-          foreach ($f in "SID Backup.exe","ffmpeg.exe","sid.ico") { if (-not (Test-Path "$app\$f")) { throw "$f 없음" } }
+          foreach ($f in "SID Backup.exe","SIDBackupUI.exe","ffmpeg.exe","sid.ico") { if (-not (Test-Path "$app\$f")) { throw "$f 없음" } }
           if (-not (Test-Path "$([Environment]::GetFolderPath('Desktop'))\SID Backup.lnk")) { throw "바로가기 없음" }
           $p = Start-Process "$app\SID Backup.exe" -PassThru; Start-Sleep 5
           $i = Get-Content "$env:SIDBACKUP_HOME\running.json" | ConvertFrom-Json

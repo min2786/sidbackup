@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"time"
 )
@@ -28,10 +29,6 @@ func main() {
 		dir = d
 	}
 	os.MkdirAll(dir, 0o700)
-	if u := os.Getenv("SIDBACKUP_WINDOW"); u != "" {
-		runWindow(u, dir)
-		return
-	}
 	lock := filepath.Join(dir, "running.json")
 
 	// 이미 켜져 있으면 그 창을 다시 연다
@@ -50,6 +47,13 @@ func main() {
 		}
 	}
 
+	startLog(dir)
+	defer func() {
+		if r := recover(); r != nil {
+			logf(dir, "멈춤: %v\n%s", r, debug.Stack())
+			panic(r)
+		}
+	}()
 	a, err := newApp(dir)
 	if err != nil {
 		alert(err.Error())
@@ -77,6 +81,8 @@ func main() {
 	host := ln.Addr().String()
 	b, _ := json.Marshal(inst{host, a.token})
 	os.WriteFile(lock, b, 0o600)
+	syncUI(dir)
+	logf(dir, "시작: 버전 %s, 작업 폴더 %s, ffmpeg %q, 추가 폴더 %d개", version, a.cfg.Root, a.ffmpeg, len(a.cfg.Extra))
 	a.startScan()
 	go http.Serve(ln, a.handler(host))
 	show := func() { openWindow("http://"+host+"/#"+a.token, dir) }
@@ -87,6 +93,7 @@ func main() {
 		stopTray()
 		os.Exit(0)
 	}
+	a.quit = func() { go quit() }
 	a.restart = func() error {
 		exe, undo, err := swapExe()
 		if err != nil {

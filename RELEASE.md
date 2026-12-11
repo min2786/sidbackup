@@ -1,6 +1,8 @@
-- 폴더 찾기가 프로그램 안에서 열립니다
-- 렌더가 없는 폴더도 탐색기처럼 모두 보이고, 폴더가 비어 보이던 문제를 고쳤습니다
+- 창을 SID Finder처럼 윈도우 기본 화면으로 바꿔 가볍고 빠르게 뜹니다
+- ffmpeg를 필요한 기능만 남겨 설치 파일이 작아졌습니다. 예전에 압축한 파일도 그대로 되돌릴 수 있습니다
+- 로그를 날짜별로 남깁니다. 파일 메뉴에서 로그 폴더 열기와 오류 보고 파일 만들기를 할 수 있습니다
+- 작업 이력, 라벨 인쇄, 상세 설정, 외장 백업 복원은 다음 버전에서 새 화면으로 옮깁니다. 그 전까지는 도구 메뉴에서 브라우저로 엽니다
 
 처음 설치할 때는 SID-Backup-Setup 파일을 받으세요. SID-Backup.exe는 프로그램 업데이트용입니다.
 
-설치 파일에 든 FFmpeg는 GPL 프로그램입니다. 소스: https://github.com/FFmpeg/FFmpeg , 빌드: https://github.com/BtbN/FFmpeg-Builds
+설치 파일에 든 FFmpeg는 GPL 프로그램입니다. 소스: https://github.com/FFmpeg/FFmpeg , 빌드 방법: 저장소의 tools/ffmpeg-min.sh
