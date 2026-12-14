@@ -101,6 +101,50 @@ pub struct State {
     pub upd: Upd,
     pub codec: CodecSt,
     pub cfg: Cfg,
+    pub ratio: Ratio,
+}
+
+/// 압축한 뒤 / 원래 (엔진이 지난 결과로 잡은 값)
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Ratio {
+    pub img: f64,
+    pub gen: f64,
+}
+impl Default for Ratio {
+    fn default() -> Self {
+        Ratio { img: 0.45, gen: 0.86 }
+    }
+}
+
+/// 고른 것을 압축하면 (엔진 plan)
+#[derive(Deserialize, Default, Clone, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Plan {
+    pub img_raw: i64,
+    pub img_est: i64,
+    pub gen_raw: i64,
+    pub gen_est: i64,
+    pub gen_lo: i64,
+    pub gen_hi: i64,
+    pub keep: i64,
+    pub free: i64,
+}
+impl Plan {
+    pub fn raw(&self) -> i64 {
+        self.img_raw + self.gen_raw + self.keep
+    }
+    pub fn after(&self) -> i64 {
+        self.img_est + self.gen_est + self.keep
+    }
+    pub fn saved(&self) -> i64 {
+        self.raw() - self.after()
+    }
+    /// 되찾을 공간 범위 (적게, 많이)
+    pub fn range(&self) -> (i64, i64) {
+        let s = self.img_raw - self.img_est;
+        (s + self.gen_raw - self.gen_hi, s + self.gen_raw - self.gen_lo)
+    }
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -194,6 +238,19 @@ impl Job {
 }
 
 impl Arch {
+    /// 지금 이 PC 에서 차지하는 크기
+    pub fn on_pc(&self) -> i64 {
+        let left = if self.files > 0 { self.raw * (self.files - self.deleted).max(0) / self.files } else { self.raw };
+        if self.in_place() {
+            self.size + left
+        } else {
+            left
+        }
+    }
+    /// 이 PC 에서 되찾은 공간 (원본을 지워야 생긴다)
+    pub fn freed(&self) -> i64 {
+        (self.raw - self.on_pc()).max(0)
+    }
     pub fn in_place(&self) -> bool {
         self.mode == "in"
     }

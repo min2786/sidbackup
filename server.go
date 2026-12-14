@@ -18,7 +18,7 @@ import (
 //go:embed ui
 var uiFS embed.FS
 
-const version = "0.7.0"
+const version = "0.7.1"
 
 type archView struct {
 	ID      string           `json:"id"`
@@ -226,7 +226,7 @@ func (a *App) handler(host string) http.Handler {
 			ms = []Mount{}
 		}
 		return map[string]any{"root": a.cfg.Root, "free": free, "total": total, "mounts": ms, "disks": disks, "jobs": append([]*Job{}, a.jobs...),
-			"archives": ar, "scanning": a.scanning, "scanErr": a.scanErr, "scan": a.scan, "scanN": a.scanN, "codec": a.codecView(), "ffmpeg": a.ffmpeg != "", "version": version,
+			"archives": ar, "scanning": a.scanning, "scanErr": a.scanErr, "scan": a.scan, "scanN": a.scanN, "codec": a.codecView(), "ratio": a.ratios(), "ffmpeg": a.ffmpeg != "", "version": version,
 			"upd": a.upd, "hist": len(a.hist), "cfg": map[string]any{"auto": a.cfg.AutoUpdate, "notify": !a.cfg.NoNotify, "pause": !a.cfg.NoPause, "boot": a.cfg.Boot, "preset": a.cfg.Preset, "pcdir": a.cfg.PCDir, "fmts": defaultFmts(&a.cfg)}}, nil
 	})
 	api("root", func(q *req) (any, error) {
@@ -305,6 +305,17 @@ func (a *App) handler(host string) http.Handler {
 	api("web", func(q *req) (any, error) {
 		openPath("http://" + host + "/#" + a.token)
 		return nil, nil
+	})
+	api("plan", func(q *req) (any, error) {
+		var l []planItem
+		for _, it := range q.Items {
+			p := planItem{Root: it.Root, Rel: it.Rel}
+			if it.Opt != nil {
+				p.Pick = it.Opt.Pick
+			}
+			l = append(l, p)
+		}
+		return a.plan(l)
 	})
 	api("groups", func(q *req) (any, error) {
 		r, err := a.where(q.Root, q.Rel)

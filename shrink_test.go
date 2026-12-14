@@ -515,3 +515,22 @@ func TestThumbBMP(t *testing.T) {
 		t.Fatal(err, len(b))
 	}
 }
+
+func TestPlan(t *testing.T) {
+	a, root, _ := setup(t)
+	fill(t, root)
+	const pr = "거래처 A/001_제품_260101"
+	p, err := a.plan([]planItem{{Root: a.cfg.Root, Rel: pr}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%+v", p)
+	if p.ImgRaw == 0 || p.ImgEst >= p.ImgRaw || p.GenLo > p.GenEst || p.GenEst > p.GenHi {
+		t.Fatal("예상이 이상함", p)
+	}
+	gs, _ := a.groupsOf(a.cfg.Root, pr)
+	q, _ := a.plan([]planItem{{Root: a.cfg.Root, Rel: pr, Pick: []string{gs[0].Key}}})
+	if q.ImgRaw+q.GenRaw+q.Keep != gs[0].Bytes {
+		t.Fatal("고른 묶음만 세야 함", q, gs[0].Bytes)
+	}
+}

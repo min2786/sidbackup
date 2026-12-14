@@ -4,7 +4,10 @@
 //! 탭: 압축할 폴더 | 압축한 폴더 | 작업
 //! 아래: 상태 표시줄
 
+#[path = "graph.rs"]
+mod graph;
 use crate::model::*;
+use graph::*;
 use crate::net::Api;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -28,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const CLASS: PCWSTR = w!("SIDBackupMain");
 const WM_STATE: u32 = WM_APP + 1;
 const WM_DEAD: u32 = WM_APP + 2;
+const WM_PLAN: u32 = WM_APP + 5;
 const LIME: COLORREF = COLORREF(0x3ADBC3); // #C3DB3A (BGR)
 
 // 컨트롤
@@ -52,6 +56,9 @@ const ID_VSCN: usize = 37;
 const ID_VTH: usize = 38;
 const ID_VL1: usize = 39;
 const ID_VL2: usize = 40;
+const ID_G0: usize = 41;
+const ID_G1: usize = 42;
+const ID_G2: usize = 43;
 const ID_JOBS: usize = 50;
 const ID_JT: usize = 51;
 const ID_PROG: usize = 52;
@@ -133,6 +140,11 @@ struct Ui {
     scenes: Vec<Piece>,
     scenes_sig: String,
     thumbs: HIMAGELIST,
+    huge: HFONT,
+    plan: Option<Plan>,
+    plan_busy: bool,
+    plan_sig: String,
+    plan_gen: u64,
 }
 
 pub fn run() {
@@ -182,6 +194,7 @@ pub fn run() {
             ..Default::default()
         };
         RegisterClassExW(&wc);
+        graph::register();
         let dpi = GetDpiForSystem().max(96);
         let sc = |v: i32| v * dpi as i32 / 96;
         let hwnd = CreateWindowExW(
@@ -242,6 +255,11 @@ pub fn run() {
             scenes: Vec::new(),
             scenes_sig: String::new(),
             thumbs: HIMAGELIST::default(),
+            huge: HFONT::default(),
+            plan: None,
+            plan_busy: false,
+            plan_sig: String::new(),
+            plan_gen: 0,
             fmts: ["seq", "one"].iter().map(|x| x.to_string()).collect(),
         });
         u.build();
@@ -467,6 +485,8 @@ impl Ui {
             self.bold = CreateFontIndirectW(&lf);
             lf.lfHeight = -self.s(20);
             self.big = CreateFontIndirectW(&lf);
+            lf.lfHeight = -self.s(30);
+            self.huge = CreateFontIndirectW(&lf);
             // 윈도우 내장 아이콘 글꼴 (11: Segoe Fluent Icons, 10: Segoe MDL2 Assets)
             self.glyph = HFONT::default();
             for name in ["Segoe Fluent Icons", "Segoe MDL2 Assets"] {
@@ -757,7 +777,7 @@ impl Ui {
                 ("장수", 56, true),
                 ("크기", 66, true),
                 ("방법", 170, false),
-                ("예상", 66, true),
+                ("줄어듦 예상", 150, false),
             ],
             true,
         );
@@ -801,7 +821,8 @@ impl Ui {
                 ("종류", 90, false),
                 ("지금", 80, true),
                 ("원래", 80, true),
-                ("상태", 250, false),
+                ("되찾은 공간", 200, false),
+                ("상태", 230, false),
                 ("날짜", 120, false),
                 ("위치", 300, false),
             ],
@@ -921,9 +942,13 @@ impl Ui {
                 ("방법", 150, false),
                 ("상태", 220, false),
                 ("크기", 170, true),
+                ("줄어든 비율", 190, false),
             ],
             false,
         );
+        self.ctl(Some(0), ID_G0, GRAPH, "", WINDOW_STYLE(0), WINDOW_EX_STYLE(0));
+        self.ctl(Some(1), ID_G1, GRAPH, "", WINDOW_STYLE(0), WINDOW_EX_STYLE(0));
+        self.ctl(Some(2), ID_G2, GRAPH, "", WINDOW_STYLE(0), WINDOW_EX_STYLE(0));
         self.btn(2, ID_PAUSE, "일시정지");
         self.btn(2, ID_STOP, "중지");
         self.btn(2, ID_JDEL, "원본 지우기...");
@@ -1015,7 +1040,8 @@ impl Ui {
                         self.s(22),
                     );
                     let ly = y0 + bh + gap;
-                    let foot = self.s(58);
+                    let gh = self.s(122);
+                    let foot = self.s(58) + gh;
                     let bottom = y1 - foot;
                     let tw = ((x1 - x0) * 36 / 100).max(self.s(260));
                     mv(ID_TREE, x0, ly, tw, bottom - ly - self.s(26));
@@ -1026,6 +1052,8 @@ impl Ui {
                     mv(ID_FMTL, rx, ly + self.s(30), rw, self.s(20));
                     let gy = ly + self.s(58);
                     mv(ID_GRP, rx, gy, rw, bottom - gy - self.s(6));
+                    mv(ID_G0, x0, bottom + self.s(6), x1 - x0, gh - self.s(6));
+                    let bottom = bottom + gh;
                     mv(
                         ID_SUM,
                         x0,
@@ -1049,6 +1077,9 @@ impl Ui {
                     );
                 }
                 1 => {
+                    let gh = self.s(84);
+                    mv(ID_G1, x0, y0, x1 - x0, gh);
+                    let y0 = y0 + gh + gap;
                     let ah = (y1 - y0 - bh) * 36 / 100;
                     mv(ID_ARCH, x0, y0, x1 - x0, ah);
                     let ly = y0 + ah + self.s(12);
@@ -1074,7 +1105,7 @@ impl Ui {
                     }
                 }
                 _ => {
-                    let lh = self.s(130);
+                    let lh = self.s(100);
                     mv(ID_JOBS, x0, y0, x1 - x0, lh);
                     let mut y = y0 + lh + self.s(14);
                     mv(ID_JT, x0, y, x1 - x0, self.s(30));
@@ -1082,7 +1113,9 @@ impl Ui {
                     mv(ID_PROG, x0, y, x1 - x0, self.s(14));
                     y += self.s(22);
                     mv(ID_JD, x0, y, x1 - x0, self.s(38));
-                    y += self.s(44);
+                    y += self.s(42);
+                    mv(ID_G2, x0, y, x1 - x0, self.s(118));
+                    y += self.s(126);
                     mv(ID_SCN, x0, y, x1 - x0, y1 - y - bh - gap);
                     let mut x = x0;
                     for (id, ww) in [
@@ -1118,6 +1151,11 @@ impl Ui {
             .map(|j| (j.id.clone(), j.state.clone()))
             .collect();
         self.st = up.st;
+        if self.st.jobs.iter().any(|j| old.get(&j.id) != Some(&j.state)) {
+            self.plan_sig.clear(); // 압축이 끝나면 예상을 다시 잡는다
+        }
+        self.redraw(ID_G1);
+        self.redraw(ID_G2);
         if let Some(l) = up.locs {
             self.locs = l;
             self.loc = self.loc.min(self.locs.len().saturating_sub(1));
@@ -1338,6 +1376,60 @@ impl Ui {
         }
     }
 
+    fn redraw(&self, id: usize) {
+        if let Some(&h) = self.c.get(&id) {
+            unsafe {
+                let _ = InvalidateRect(h, None, false);
+            }
+        }
+    }
+
+    /// 고른 폴더(와 묶음) 목록. 시작할 때와 예상할 때 같이 쓴다.
+    fn pick_items(&self, sh: bool) -> Vec<Value> {
+        self.tree
+            .picked()
+            .iter()
+            .map(|&i| {
+                let nd = &self.tree.nodes[i];
+                let mut o = json!({"scope":"w","seq":"m","alp":"m","dep":"m","one":"x","form":"z","unit":"s","place": if sh {"c"} else {"d"},"split":"a","splitGB":25,"eff":"f","end": if self.ask_delete() {"a"} else {"k"}});
+                if let Some(p) = self.picks.get(&nd.key).filter(|_| sh) {
+                    let mut v: Vec<&String> = p.iter().collect();
+                    v.sort();
+                    o["pick"] = json!(v);
+                }
+                json!({"Root": self.tree.root, "Rel": nd.rel, "Opt": o})
+            })
+            .collect()
+    }
+
+    /// 얼마나 줄어들지 엔진에 물어본다 (폴더를 읽어야 해서 따로 돌린다)
+    fn request_plan(&mut self, sh: bool) {
+        let items = if sh { self.pick_items(true) } else { vec![] };
+        let sig = serde_json::to_string(&items).unwrap_or_default();
+        if sig == self.plan_sig {
+            return;
+        }
+        self.plan_sig = sig;
+        self.plan_gen += 1;
+        if items.is_empty() {
+            self.plan = None;
+            self.plan_busy = false;
+            self.redraw(ID_G0);
+            return;
+        }
+        self.plan_busy = true;
+        self.plan = None;
+        self.redraw(ID_G0);
+        let (api, g, h) = (self.api.clone(), self.plan_gen, self.hwnd.0 as isize);
+        std::thread::spawn(move || {
+            let p = api.call("plan", &json!({"items": items})).ok().and_then(|v| serde_json::from_value::<Plan>(v).ok());
+            let b = Box::new((g, p));
+            unsafe {
+                let _ = PostMessageW(HWND(h as *mut c_void), WM_PLAN, WPARAM(0), LPARAM(Box::into_raw(b) as isize));
+            }
+        });
+    }
+
     fn refresh_tree(&mut self) {
         self.rows = self.tree.rows();
         self.set_count(ID_TREE, self.rows.len());
@@ -1398,6 +1490,7 @@ impl Ui {
         );
         self.enable(ID_START, !pick.is_empty() && (!sh || self.st.ffmpeg));
         self.enable(ID_DROP, l.is_some_and(|l| !l.rel.is_empty()));
+        self.request_plan(sh);
         unsafe {
             let t = wide(if sh { "크기" } else { "백업할 용량" });
             let c = LVCOLUMNW {
@@ -1867,8 +1960,9 @@ impl Ui {
                     .into(),
                     2 => sz(a.size),
                     3 => sz(a.raw),
-                    4 => a.state_text(self.busy_arch(&a.id)),
-                    5 => a.created.clone(),
+                    4 => String::new(),
+                    5 => a.state_text(self.busy_arch(&a.id)),
+                    6 => a.created.clone(),
                     _ => {
                         if a.in_place() {
                             format!("{}\\{}", a.root, a.rel.replace('/', "\\"))
@@ -2933,6 +3027,15 @@ extern "system" fn wndproc(hwnd: HWND, msg_: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 u.on_state(*b);
                 LRESULT(0)
             }
+            WM_PLAN => {
+                let b = Box::from_raw(lp.0 as *mut (u64, Option<Plan>));
+                if b.0 == u.plan_gen {
+                    u.plan = b.1;
+                    u.plan_busy = false;
+                    u.redraw(ID_G0);
+                }
+                LRESULT(0)
+            }
             WM_DEAD => {
                 msg(
                     hwnd,
@@ -2976,6 +3079,9 @@ extern "system" fn wndproc(hwnd: HWND, msg_: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     TCN_SELCHANGE if id == ID_TAB => {
                         let p = SendMessageW(u.tab, TCM_GETCURSEL, WPARAM(0), LPARAM(0)).0 as usize;
                         u.show_page(p.min(2));
+                    }
+                    NM_CUSTOMDRAW if id == ID_GRP || id == ID_SCN || id == ID_ARCH => {
+                        return u.list_draw(&mut *(lp.0 as *mut NMLVCUSTOMDRAW));
                     }
                     NM_CUSTOMDRAW if id == ID_TREE => {
                         return u.tree_draw(&mut *(lp.0 as *mut NMLVCUSTOMDRAW))
