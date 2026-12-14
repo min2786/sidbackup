@@ -88,9 +88,8 @@ jobs:
       - name: 시험 (확장 코덱 포함)
         shell: bash
         run: |
-          cd ffext && unzip -o -q ffmpeg-ext.zip; ls -l
-          ./ffmpeg.exe -hide_banner -version; echo "exit $?"
-          ./ffmpeg.exe -hide_banner -encoders > enc.txt 2>&1; echo "exit $?"; grep -E "tiff|targa" enc.txt
+          cd ffext && 7z x -y ffmpeg-ext.zip >/dev/null && ls -l
+          ./ffmpeg.exe -hide_banner -encoders | grep -E "tiff|targa"
           cd ..
           SIDBACKUP_FFX="$(pwd -W)/ffext/ffmpeg.exe" go test -v ./...
       - name: 빌드
