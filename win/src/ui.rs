@@ -441,7 +441,7 @@ impl Ui {
         unsafe {
             SendMessageW(self.c[&ID_WAY_S], BM_SETCHECK, WPARAM(1), LPARAM(0));
         }
-        let tr = self.list(0, ID_TREE, &[("폴더", 230, false), ("압축할 크기", 90, true), ("", 70, false)], true);
+        let tr = self.list(0, ID_TREE, &[("폴더", 230, false), ("압축할 크기", 90, true), ("", 90, false)], true);
         unsafe {
             // 탐색기와 같은 폴더 아이콘 (닫힘 / 열림)
             let mut fi = SHFILEINFOW::default();
@@ -656,6 +656,22 @@ impl Ui {
         }
         if let Some(f) = &self.st.cfg.fmts {
             self.fmts = f.iter().filter(|(_, v)| **v).map(|(k, _)| k.clone()).collect();
+        }
+        if self.focus.is_empty() || self.focus_node().is_none() {
+            // 처음에는 줄일 PNG 가 있는 첫 폴더를 끝까지 펼쳐 보여 준다 (체크는 하지 않음)
+            let mut f = self.tree.top.iter().copied().find(|&i| self.tree.vis(i));
+            while let Some(i) = f {
+                match self.tree.nodes[i].kids.iter().copied().find(|&k| self.tree.vis(k)) {
+                    Some(k) => {
+                        self.tree.open.insert(self.tree.nodes[i].key.clone());
+                        f = Some(k)
+                    }
+                    None => {
+                        self.focus = self.tree.nodes[i].key.clone();
+                        break;
+                    }
+                }
+            }
         }
         if self.page == 0 && !self.focus.is_empty() {
             self.load_groups(false);
