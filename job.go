@@ -896,7 +896,7 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 	}
 	var seqs, singles []cand
 	for _, e := range files {
-		if !strings.EqualFold(filepath.Ext(e.Rel), ".png") && !isExt(e.Rel) {
+		if !strings.EqualFold(filepath.Ext(e.Rel), ".png") && !(isExt(e.Rel) && a.ffx != "") {
 			continue
 		}
 		a.mu.Lock()
@@ -1260,6 +1260,23 @@ func (a *App) restoreBundle(j *Job, b *Bundle, es []*Entry, path, root string, f
 	groups := map[string][]*Entry{}
 	var order []string
 	for _, e := range es {
+		if e.Method == "z" {
+			err := placeFile(root, e, func(w io.Writer, _ string) error {
+				r, err := open(e.Member)
+				if err != nil {
+					return err
+				}
+				defer r.Close()
+				return restoreGen(ctlReader{a, j, r, true}, w, e.SHA)
+			}, nil)
+			if j.ctx.Err() != nil {
+				return j.ctx.Err()
+			}
+			if err != nil {
+				fail(e, err)
+			}
+			continue
+		}
 		if e.Method == "store" {
 			err := placeFile(root, e, func(w io.Writer, _ string) error {
 				r, err := open(e.Member)

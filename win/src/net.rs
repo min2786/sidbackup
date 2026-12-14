@@ -20,12 +20,16 @@ impl Api {
         if host.is_empty() || tok.is_empty() {
             return None;
         }
-        Some(Api { host: host.into(), token: tok.into() })
+        Some(Api {
+            host: host.into(),
+            token: tok.into(),
+        })
     }
 
     pub fn call(&self, name: &str, body: &Value) -> Result<Value, String> {
         let b = serde_json::to_vec(body).unwrap_or_default();
-        let mut s = TcpStream::connect(&self.host).map_err(|_| "SID Backup 엔진에 연결할 수 없습니다".to_string())?;
+        let mut s = TcpStream::connect(&self.host)
+            .map_err(|_| "SID Backup 엔진에 연결할 수 없습니다".to_string())?;
         let _ = s.set_read_timeout(Some(Duration::from_secs(120)));
         let head = format!(
             "POST /api/{name} HTTP/1.1\r\nHost: {}\r\nX-Sid-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -33,19 +37,35 @@ impl Api {
             self.token,
             b.len()
         );
-        s.write_all(head.as_bytes()).and_then(|_| s.write_all(&b)).map_err(|e| e.to_string())?;
+        s.write_all(head.as_bytes())
+            .and_then(|_| s.write_all(&b))
+            .map_err(|e| e.to_string())?;
         let mut out = Vec::new();
         s.read_to_end(&mut out).map_err(|e| e.to_string())?;
-        let i = out.windows(4).position(|w| w == b"\r\n\r\n").ok_or("응답이 잘렸습니다")?;
+        let i = out
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .ok_or("응답이 잘렸습니다")?;
         let head = String::from_utf8_lossy(&out[..i]).to_string();
         let mut body = out[i + 4..].to_vec();
-        if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        if head
+            .to_ascii_lowercase()
+            .contains("transfer-encoding: chunked")
+        {
             body = unchunk(&body);
         }
-        let code: u32 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        let code: u32 = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
         let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         if code != 200 {
-            return Err(v.get("error").and_then(|e| e.as_str()).map(String::from).unwrap_or_else(|| format!("요청 실패 ({code})")));
+            return Err(v
+                .get("error")
+                .and_then(|e| e.as_str())
+                .map(String::from)
+                .unwrap_or_else(|| format!("요청 실패 ({code})")));
         }
         Ok(v)
     }
@@ -55,8 +75,11 @@ fn unchunk(b: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
-        let Some(e) = b[i..].windows(2).position(|w| w == b"\r\n") else { break };
-        let n = usize::from_str_radix(String::from_utf8_lossy(&b[i..i + e]).trim(), 16).unwrap_or(0);
+        let Some(e) = b[i..].windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let n =
+            usize::from_str_radix(String::from_utf8_lossy(&b[i..i + e]).trim(), 16).unwrap_or(0);
         if n == 0 {
             break;
         }

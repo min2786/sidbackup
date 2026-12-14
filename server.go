@@ -18,7 +18,7 @@ import (
 //go:embed ui
 var uiFS embed.FS
 
-const version = "0.6.0"
+const version = "0.7.0"
 
 type archView struct {
 	ID      string           `json:"id"`
@@ -562,7 +562,13 @@ func (a *App) handler(host string) http.Handler {
 		if ar == nil {
 			return nil, errors.New("압축한 기록이 없습니다")
 		}
-		return sceneList(ar), nil
+		l := sceneList(ar)
+		for _, v := range l {
+			if p := a.sceneThumb(ar.ID, v.Key); exists(p) {
+				v.Thumb = p
+			}
+		}
+		return l, nil
 	})
 	api("folders", func(q *req) (any, error) {
 		a.mu.Lock()

@@ -32,6 +32,36 @@ type Scene struct {
 	Raw   int64  `json:"raw"`
 	Size  int64  `json:"size"`
 	State string `json:"state"` // "", run, done, skip(줄지 않아 그대로 둠)
+	How   string `json:"how"`   // 이미지 압축, 일반 압축, 둘 다
+}
+
+// howOf: 묶음을 어떤 방법으로 줄이는지 (끝난 뒤에는 실제 방법)
+func howOf(files []*Entry) string {
+	img, gen := false, false
+	for _, e := range files {
+		switch {
+		case e.Method == "z":
+			gen = true
+		case e.Method != "store" && e.Method != "":
+			img = true
+		default:
+			switch codecOf(e.Rel) {
+			case "base", "ext":
+				img = true
+			case "gen":
+				gen = true
+			}
+		}
+	}
+	switch {
+	case img && gen:
+		return "이미지 + 일반 압축"
+	case img:
+		return "이미지 압축"
+	case gen:
+		return "일반 압축"
+	}
+	return ""
 }
 
 // sceneName: 프로젝트 안에서 알아볼 수 있는 시퀀스 이름
@@ -101,13 +131,7 @@ func (a *App) createShrink(root, rel string, opt *Options) (*Job, *Archive, erro
 	groups, names, covered := map[string][]*Entry{}, []string{}, false
 	todo := map[string]bool{}
 	want := pickable(files, opt.Pick, defaultFmts(&a.cfg), a.ffx != "")
-	if a.ffx == "" {
-		for _, k := range opt.Pick {
-			if isExt(k) || strings.Contains(k, "|.tif") || strings.Contains(k, "|.tga") {
-				return nil, nil, errors.New("TIFF, TGA를 줄이려면 확장 코덱이 필요합니다")
-			}
-		}
-	}
+
 	keys := groupKeys(files)
 	for _, f := range files {
 		if !want[f.Rel] || a.cfg.at(root).effective(relDir(f.Rel)).Pinned || inAny(f.Rel, below) {
@@ -128,7 +152,7 @@ func (a *App) createShrink(root, rel string, opt *Options) (*Job, *Archive, erro
 		if covered {
 			return nil, ar, nil
 		}
-		return nil, nil, errors.New(rel + ": 줄일 PNG가 없습니다")
+		return nil, nil, errors.New(rel + ": 줄일 파일이 없습니다")
 	}
 	if ar == nil {
 		ar = &Archive{ID: newID(), Title: rel, Root: root, Rel: rel, Mode: modeIn, Created: time.Now()}
@@ -226,7 +250,7 @@ func (a *App) runShrink(j *Job) error {
 	j.Scenes = nil
 	for _, i := range list {
 		b := ar.Bundles[i]
-		j.Scenes = append(j.Scenes, &Scene{Name: sceneName(ar, b.Files[0]), Files: len(b.Files), Raw: b.Raw})
+		j.Scenes = append(j.Scenes, &Scene{Name: sceneName(ar, b.Files[0]), Files: len(b.Files), Raw: b.Raw, How: howOf(b.Files)})
 	}
 	j.Total = int64(total)
 	ar.Skipped = nil
@@ -253,7 +277,7 @@ func (a *App) runShrink(j *Job) error {
 		}
 		a.set(j, func() {
 			b := ar.Bundles[i]
-			s.State, s.Size = "done", b.Size
+			s.State, s.Size, s.How = "done", b.Size, howOf(b.Files)
 			if len(b.Files) == 0 {
 				s.State = "skip"
 			}
@@ -275,13 +299,14 @@ func (a *App) runShrink(j *Job) error {
 	if len(keep) == 0 {
 		a.forget(ar)
 		a.mu.Unlock()
-		return errors.New("더 줄일 수 있는 렌더가 없습니다. 원본은 그대로 있습니다")
+		return errors.New("더 줄일 수 있는 파일이 없습니다. 원본은 그대로 있습니다")
 	}
 	err := a.saveArchive(ar)
 	a.mu.Unlock()
 	if _, e := os.Stat(a.thumbPath(ar.ID, 0)); e != nil {
 		a.makeThumbs(ar)
 	}
+	a.sceneThumbs(ar)
 	return err
 }
 
@@ -320,6 +345,11 @@ func (a *App) writeHere(j *Job, ar *Archive, idx int) (err error) {
 	if err != nil {
 		return err
 	}
+	gm, err := a.compressGen(j, ar, files, tmp)
+	if err != nil {
+		return err
+	}
+	members = append(members, gm...)
 	when := map[string]int64{}
 	for _, e := range files {
 		if e.Method == "store" {
@@ -454,6 +484,7 @@ type sceneView struct {
 	Size  int64  `json:"size"`
 	Out   int    `json:"out"` // PC에 PNG 가 없는 장수
 	Lost  bool   `json:"lost"`
+	Thumb string `json:"thumb,omitempty"`
 }
 
 func sceneList(ar *Archive) []*sceneView { // a.mu 필요

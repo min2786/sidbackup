@@ -168,6 +168,7 @@ type dirStat struct {
 	seq   int64 // 줄일 수 있는 PNG
 	num   int
 	free  int64
+	ext   int // TIFF, TGA 수
 }
 
 func projectOf(rel string) string {
@@ -200,6 +201,9 @@ func buildScan(root, sub string, cfg *Config, now time.Time) (*ScanResult, error
 			s.files++
 			s.kinds[f.Kind] += f.Size
 			s.last = max(s.last, f.MTime)
+			if use && isExt(f.Rel) {
+				s.ext++
+			}
 			if use {
 				if f.Kind != "work" && f.Kind != "texture" {
 					s.free += f.Size
@@ -404,6 +408,8 @@ type dirView struct {
 	Num  int    `json:"n"`
 	Free int64  `json:"f"`
 	Days int    `json:"d"`
+	B    int64  `json:"b"`
+	X    int    `json:"x"`
 }
 type locView struct {
 	Path  string    `json:"path"`
@@ -429,10 +435,10 @@ func (a *App) dirList(now time.Time) []locView {
 		if r != nil {
 			v.OK, v.Bytes, v.Files, v.Pin = true, r.Bytes, r.Files, i == 0 && a.cfg.effective("").Pinned
 			for d, s := range r.dirs {
-				if d == "" || l.Rel != "" && !inDir(d, l.Rel) || s.seq == 0 && strings.Count(d, "/") > 5 {
+				if d == "" || l.Rel != "" && !inDir(d, l.Rel) || s.bytes == 0 || strings.Count(d, "/") > 5 {
 					continue
 				}
-				v.Dirs = append(v.Dirs, dirView{d, s.seq, s.num, s.free, max(0, int(now.Sub(time.Unix(0, s.last)).Hours()/24))})
+				v.Dirs = append(v.Dirs, dirView{d, s.seq, s.num, s.free, max(0, int(now.Sub(time.Unix(0, s.last)).Hours()/24)), s.bytes, s.ext})
 			}
 			sort.Slice(v.Dirs, func(i, j int) bool { return v.Dirs[i].Rel < v.Dirs[j].Rel })
 		}

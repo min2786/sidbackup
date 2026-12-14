@@ -12,16 +12,16 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use windows::core::HRESULT;
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
-use windows::core::HRESULT;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -47,6 +47,11 @@ const ID_DEL: usize = 32;
 const ID_CONT: usize = 33;
 const ID_OPEN: usize = 34;
 const ID_EXT: usize = 35;
+const ID_PART: usize = 36;
+const ID_VSCN: usize = 37;
+const ID_VTH: usize = 38;
+const ID_VL1: usize = 39;
+const ID_VL2: usize = 40;
 const ID_JOBS: usize = 50;
 const ID_JT: usize = 51;
 const ID_PROG: usize = 52;
@@ -125,6 +130,9 @@ struct Ui {
     pick_bytes: HashMap<String, i64>,
     fmts: HashSet<String>,
     codec_choice: i32,
+    scenes: Vec<Piece>,
+    scenes_sig: String,
+    thumbs: HIMAGELIST,
 }
 
 pub fn run() {
@@ -139,7 +147,11 @@ pub fn run() {
                     return;
                 }
             }
-            msg(HWND::default(), "SID Backup", "SID Backup.exe 를 찾을 수 없습니다. 프로그램을 다시 설치해 주세요.");
+            msg(
+                HWND::default(),
+                "SID Backup",
+                "SID Backup.exe 를 찾을 수 없습니다. 프로그램을 다시 설치해 주세요.",
+            );
             return;
         }
     };
@@ -147,7 +159,14 @@ pub fn run() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES | ICC_TAB_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES };
+        let icc = INITCOMMONCONTROLSEX {
+            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_LISTVIEW_CLASSES
+                | ICC_BAR_CLASSES
+                | ICC_TAB_CLASSES
+                | ICC_PROGRESS_CLASS
+                | ICC_STANDARD_CLASSES,
+        };
         let _ = InitCommonControlsEx(&icc);
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let icon = LoadIconW(hinst, PCWSTR(1 as *const u16)).unwrap_or_default();
@@ -165,7 +184,21 @@ pub fn run() {
         RegisterClassExW(&wc);
         let dpi = GetDpiForSystem().max(96);
         let sc = |v: i32| v * dpi as i32 / 96;
-        let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, w!("SID Backup"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, sc(1040), sc(720), None, None, hinst, None).unwrap();
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            CLASS,
+            w!("SID Backup"),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            sc(1040),
+            sc(720),
+            None,
+            None,
+            hinst,
+            None,
+        )
+        .unwrap();
         let kick = Arc::new(AtomicBool::new(true));
         let mut u = Box::new(Ui {
             hwnd,
@@ -184,7 +217,10 @@ pub fn run() {
             st: State::default(),
             locs: vec![],
             loc: 0,
-            tree: Tree { shrink: true, ..Default::default() },
+            tree: Tree {
+                shrink: true,
+                ..Default::default()
+            },
             rows: vec![],
             arch: vec![],
             jobs: vec![],
@@ -203,6 +239,9 @@ pub fn run() {
             picks: HashMap::new(),
             pick_bytes: HashMap::new(),
             codec_choice: 0,
+            scenes: Vec::new(),
+            scenes_sig: String::new(),
+            thumbs: HIMAGELIST::default(),
             fmts: ["seq", "one"].iter().map(|x| x.to_string()).collect(),
         });
         u.build();
@@ -214,7 +253,12 @@ pub fn run() {
             if m.message == WM_KEYDOWN && (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 {
                 let k = m.wParam.0 as u32;
                 if (0x31..=0x33).contains(&k) {
-                    let _ = PostMessageW(hwnd, WM_COMMAND, WPARAM(M_TAB0 + (k - 0x31) as usize), LPARAM(0));
+                    let _ = PostMessageW(
+                        hwnd,
+                        WM_COMMAND,
+                        WPARAM(M_TAB0 + (k - 0x31) as usize),
+                        LPARAM(0),
+                    );
                     continue;
                 }
             }
@@ -250,12 +294,22 @@ fn poller(api: Api, hwnd: HWND, kick: Arc<AtomicBool>) {
                     if st.scan_n != last_n || tick % 30 == 0 {
                         if let Ok(d) = api.call("dirs", &json!({})) {
                             last_n = d.get("n").and_then(|x| x.as_i64()).unwrap_or(-1);
-                            locs = serde_json::from_value(d.get("locs").cloned().unwrap_or(Value::Null)).ok();
+                            locs = serde_json::from_value(
+                                d.get("locs").cloned().unwrap_or(Value::Null),
+                            )
+                            .ok();
                         }
                     }
                     let b = Box::new(Update { st, locs });
                     unsafe {
-                        if PostMessageW(hwnd, WM_STATE, WPARAM(0), LPARAM(Box::into_raw(b) as isize)).is_err() {
+                        if PostMessageW(
+                            hwnd,
+                            WM_STATE,
+                            WPARAM(0),
+                            LPARAM(Box::into_raw(b) as isize),
+                        )
+                        .is_err()
+                        {
                             return;
                         }
                     }
@@ -296,18 +350,52 @@ fn codec_state() -> CodecSt {
 }
 
 /// 받는 중 창: 0.5초마다 엔진에 묻고 끝나면 닫는다
-extern "system" fn td_download(h: HWND, n: TASKDIALOG_NOTIFICATIONS, _wp: WPARAM, _lp: LPARAM, _d: isize) -> HRESULT {
+extern "system" fn td_download(
+    h: HWND,
+    n: TASKDIALOG_NOTIFICATIONS,
+    _wp: WPARAM,
+    _lp: LPARAM,
+    _d: isize,
+) -> HRESULT {
     unsafe {
         if n == TDN_CREATED {
-            SendMessageW(h, TDM_SET_PROGRESS_BAR_RANGE.0 as u32, WPARAM(0), LPARAM((1000 << 16) as isize));
+            SendMessageW(
+                h,
+                TDM_SET_PROGRESS_BAR_RANGE.0 as u32,
+                WPARAM(0),
+                LPARAM((1000 << 16) as isize),
+            );
         } else if n == TDN_TIMER {
             let c = codec_state();
-            let p = if c.total > 0 { c.got * 1000 / c.total } else { 0 };
-            SendMessageW(h, TDM_SET_PROGRESS_BAR_POS.0 as u32, WPARAM(p as usize), LPARAM(0));
-            let t = wide(&if c.total > 0 { format!("{} / {}", sz(c.got), sz(c.total)) } else { "연결하는 중...".into() });
-            SendMessageW(h, TDM_SET_ELEMENT_TEXT.0 as u32, WPARAM(TDE_CONTENT.0 as usize), LPARAM(t.as_ptr() as isize));
+            let p = if c.total > 0 {
+                c.got * 1000 / c.total
+            } else {
+                0
+            };
+            SendMessageW(
+                h,
+                TDM_SET_PROGRESS_BAR_POS.0 as u32,
+                WPARAM(p as usize),
+                LPARAM(0),
+            );
+            let t = wide(&if c.total > 0 {
+                format!("{} / {}", sz(c.got), sz(c.total))
+            } else {
+                "연결하는 중...".into()
+            });
+            SendMessageW(
+                h,
+                TDM_SET_ELEMENT_TEXT.0 as u32,
+                WPARAM(TDE_CONTENT.0 as usize),
+                LPARAM(t.as_ptr() as isize),
+            );
             if !c.busy {
-                SendMessageW(h, TDM_CLICK_BUTTON.0 as u32, WPARAM(if c.ext { 1 } else { 2 }), LPARAM(0));
+                SendMessageW(
+                    h,
+                    TDM_CLICK_BUTTON.0 as u32,
+                    WPARAM(if c.ext { 1 } else { 2 }),
+                    LPARAM(0),
+                );
             }
         }
     }
@@ -316,12 +404,24 @@ extern "system" fn td_download(h: HWND, n: TASKDIALOG_NOTIFICATIONS, _wp: WPARAM
 
 fn msg(h: HWND, title: &str, text: &str) {
     unsafe {
-        MessageBoxW(h, PCWSTR(wide(text).as_ptr()), PCWSTR(wide(title).as_ptr()), MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(
+            h,
+            PCWSTR(wide(text).as_ptr()),
+            PCWSTR(wide(title).as_ptr()),
+            MB_OK | MB_ICONINFORMATION,
+        );
     }
 }
 
 fn ask(h: HWND, title: &str, text: &str) -> bool {
-    unsafe { MessageBoxW(h, PCWSTR(wide(text).as_ptr()), PCWSTR(wide(title).as_ptr()), MB_OKCANCEL | MB_ICONQUESTION) == IDOK }
+    unsafe {
+        MessageBoxW(
+            h,
+            PCWSTR(wide(text).as_ptr()),
+            PCWSTR(wide(title).as_ptr()),
+            MB_OKCANCEL | MB_ICONQUESTION,
+        ) == IDOK
+    }
 }
 
 impl Ui {
@@ -349,8 +449,17 @@ impl Ui {
 
     fn fonts(&mut self) {
         unsafe {
-            let mut ncm = NONCLIENTMETRICSW { cbSize: std::mem::size_of::<NONCLIENTMETRICSW>() as u32, ..Default::default() };
-            let _ = SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS.0, ncm.cbSize, Some(&mut ncm as *mut _ as *mut c_void), 0, self.dpi);
+            let mut ncm = NONCLIENTMETRICSW {
+                cbSize: std::mem::size_of::<NONCLIENTMETRICSW>() as u32,
+                ..Default::default()
+            };
+            let _ = SystemParametersInfoForDpi(
+                SPI_GETNONCLIENTMETRICS.0,
+                ncm.cbSize,
+                Some(&mut ncm as *mut _ as *mut c_void),
+                0,
+                self.dpi,
+            );
             let mut lf = ncm.lfMessageFont;
             lf.lfHeight = -self.s(13);
             self.font = CreateFontIndirectW(&lf);
@@ -361,7 +470,11 @@ impl Ui {
             // 윈도우 내장 아이콘 글꼴 (11: Segoe Fluent Icons, 10: Segoe MDL2 Assets)
             self.glyph = HFONT::default();
             for name in ["Segoe Fluent Icons", "Segoe MDL2 Assets"] {
-                let mut g = LOGFONTW { lfHeight: -self.s(10), lfCharSet: DEFAULT_CHARSET, ..Default::default() };
+                let mut g = LOGFONTW {
+                    lfHeight: -self.s(10),
+                    lfCharSet: DEFAULT_CHARSET,
+                    ..Default::default()
+                };
                 let n: Vec<u16> = name.encode_utf16().collect();
                 g.lfFaceName[..n.len()].copy_from_slice(&n);
                 let f = CreateFontIndirectW(&g);
@@ -371,7 +484,10 @@ impl Ui {
                 let k = GetTextFaceW(dc, Some(&mut face)) as usize;
                 SelectObject(dc, old);
                 ReleaseDC(self.hwnd, dc);
-                if String::from_utf16_lossy(&face[..k.saturating_sub(1).min(32)]).trim_end_matches('\0') == name {
+                if String::from_utf16_lossy(&face[..k.saturating_sub(1).min(32)])
+                    .trim_end_matches('\0')
+                    == name
+                {
                     self.glyph = f;
                     break;
                 }
@@ -380,11 +496,33 @@ impl Ui {
         }
     }
 
-    fn ctl(&mut self, page: Option<usize>, id: usize, class: PCWSTR, text: &str, style: WINDOW_STYLE, ex: WINDOW_EX_STYLE) -> HWND {
+    fn ctl(
+        &mut self,
+        page: Option<usize>,
+        id: usize,
+        class: PCWSTR,
+        text: &str,
+        style: WINDOW_STYLE,
+        ex: WINDOW_EX_STYLE,
+    ) -> HWND {
         unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
             let t = wide(text);
-            let h = CreateWindowExW(ex, class, PCWSTR(t.as_ptr()), WS_CHILD | style, 0, 0, 10, 10, self.hwnd, HMENU(id as *mut c_void), hinst, None).unwrap_or_default();
+            let h = CreateWindowExW(
+                ex,
+                class,
+                PCWSTR(t.as_ptr()),
+                WS_CHILD | style,
+                0,
+                0,
+                10,
+                10,
+                self.hwnd,
+                HMENU(id as *mut c_void),
+                hinst,
+                None,
+            )
+            .unwrap_or_default();
             SendMessageW(h, WM_SETFONT, WPARAM(self.font.0 as usize), LPARAM(1));
             if let Some(p) = page {
                 self.pages[p].push(h);
@@ -395,17 +533,40 @@ impl Ui {
     }
 
     fn btn(&mut self, p: usize, id: usize, t: &str) -> HWND {
-        self.ctl(Some(p), id, w!("BUTTON"), t, WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32), WINDOW_EX_STYLE(0))
+        self.ctl(
+            Some(p),
+            id,
+            w!("BUTTON"),
+            t,
+            WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
+            WINDOW_EX_STYLE(0),
+        )
     }
 
     fn list(&mut self, p: usize, id: usize, cols: &[(&str, i32, bool)], checks: bool) -> HWND {
-        let h = self.ctl(Some(p), id, WC_LISTVIEWW, "", WS_TABSTOP | WS_BORDER | WINDOW_STYLE((LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS) as u32), WINDOW_EX_STYLE(0));
+        let h = self.ctl(
+            Some(p),
+            id,
+            WC_LISTVIEWW,
+            "",
+            WS_TABSTOP
+                | WS_BORDER
+                | WINDOW_STYLE(
+                    (LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS) as u32,
+                ),
+            WINDOW_EX_STYLE(0),
+        );
         unsafe {
             let mut ex = LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP;
             if checks {
                 ex |= LVS_EX_CHECKBOXES;
             }
-            SendMessageW(h, LVM_SETEXTENDEDLISTVIEWSTYLE, WPARAM(ex as usize), LPARAM(ex as isize));
+            SendMessageW(
+                h,
+                LVM_SETEXTENDEDLISTVIEWSTYLE,
+                WPARAM(ex as usize),
+                LPARAM(ex as isize),
+            );
             let _ = SetWindowTheme(h, w!("Explorer"), None);
             for (i, (name, wd, right)) in cols.iter().enumerate() {
                 let t = wide(name);
@@ -416,10 +577,20 @@ impl Ui {
                     pszText: PWSTR(t.as_ptr() as *mut u16),
                     ..Default::default()
                 };
-                SendMessageW(h, LVM_INSERTCOLUMNW, WPARAM(i), LPARAM(&c as *const _ as isize));
+                SendMessageW(
+                    h,
+                    LVM_INSERTCOLUMNW,
+                    WPARAM(i),
+                    LPARAM(&c as *const _ as isize),
+                );
             }
             if checks {
-                SendMessageW(h, LVM_SETCALLBACKMASK, WPARAM(LVIS_STATEIMAGEMASK.0 as usize), LPARAM(0));
+                SendMessageW(
+                    h,
+                    LVM_SETCALLBACKMASK,
+                    WPARAM(LVIS_STATEIMAGEMASK.0 as usize),
+                    LPARAM(0),
+                );
             }
         }
         h
@@ -457,17 +628,38 @@ impl Ui {
             let hp = CreatePopupMenu().unwrap();
             add(hp, M_UPD, "업데이트 확인");
             add(hp, M_ABOUT, "SID Backup 정보");
-            for (mm, name) in [(f, "파일(&F)"), (v, "보기(&V)"), (t, "도구(&T)"), (hp, "도움말(&H)")] {
+            for (mm, name) in [
+                (f, "파일(&F)"),
+                (v, "보기(&V)"),
+                (t, "도구(&T)"),
+                (hp, "도움말(&H)"),
+            ] {
                 let _ = AppendMenuW(m, MF_POPUP, mm.0 as usize, PCWSTR(wide(name).as_ptr()));
             }
             let _ = SetMenu(self.hwnd, m);
         }
-        self.tab = self.ctl(None, ID_TAB, WC_TABCONTROLW, "", WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP, WINDOW_EX_STYLE(0));
+        self.tab = self.ctl(
+            None,
+            ID_TAB,
+            WC_TABCONTROLW,
+            "",
+            WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP,
+            WINDOW_EX_STYLE(0),
+        );
         for (i, n) in ["압축할 폴더", "압축한 폴더", "작업"].iter().enumerate() {
             let t = wide(n);
-            let it = TCITEMW { mask: TCIF_TEXT, pszText: PWSTR(t.as_ptr() as *mut u16), ..Default::default() };
+            let it = TCITEMW {
+                mask: TCIF_TEXT,
+                pszText: PWSTR(t.as_ptr() as *mut u16),
+                ..Default::default()
+            };
             unsafe {
-                SendMessageW(self.tab, TCM_INSERTITEMW, WPARAM(i), LPARAM(&it as *const _ as isize));
+                SendMessageW(
+                    self.tab,
+                    TCM_INSERTITEMW,
+                    WPARAM(i),
+                    LPARAM(&it as *const _ as isize),
+                );
             }
         }
         // ── 압축할 폴더
@@ -475,77 +667,277 @@ impl Ui {
         self.ctl(Some(0), ID_LOC, WC_COMBOBOXW, "", cb, WINDOW_EX_STYLE(0));
         self.btn(0, ID_ADD, "다른 폴더 추가");
         self.btn(0, ID_DROP, "목록에서 빼기");
-        self.ctl(Some(0), ID_WAY_S, w!("BUTTON"), "용량 줄이기", WS_TABSTOP | WS_GROUP | WINDOW_STYLE(BS_AUTORADIOBUTTON as u32), WINDOW_EX_STYLE(0));
-        self.ctl(Some(0), ID_WAY_D, w!("BUTTON"), "외장으로 백업", WINDOW_STYLE(BS_AUTORADIOBUTTON as u32), WINDOW_EX_STYLE(0));
+        self.ctl(
+            Some(0),
+            ID_WAY_S,
+            w!("BUTTON"),
+            "압축하기",
+            WS_TABSTOP | WS_GROUP | WINDOW_STYLE(BS_AUTORADIOBUTTON as u32),
+            WINDOW_EX_STYLE(0),
+        );
+        self.ctl(
+            Some(0),
+            ID_WAY_D,
+            w!("BUTTON"),
+            "외장으로 백업",
+            WINDOW_STYLE(BS_AUTORADIOBUTTON as u32),
+            WINDOW_EX_STYLE(0),
+        );
         unsafe {
             SendMessageW(self.c[&ID_WAY_S], BM_SETCHECK, WPARAM(1), LPARAM(0));
         }
-        let tr = self.list(0, ID_TREE, &[("폴더", 230, false), ("압축할 크기", 90, true), ("", 100, false)], true);
+        let tr = self.list(
+            0,
+            ID_TREE,
+            &[("폴더", 230, false), ("크기", 80, true), ("", 90, false)],
+            true,
+        );
         unsafe {
             // 탐색기와 같은 폴더 아이콘 (닫힘 / 열림)
             let mut fi = SHFILEINFOW::default();
-            let il = SHGetFileInfoW(w!("folder"), FILE_ATTRIBUTE_DIRECTORY, Some(&mut fi), std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
+            let il = SHGetFileInfoW(
+                w!("folder"),
+                FILE_ATTRIBUTE_DIRECTORY,
+                Some(&mut fi),
+                std::mem::size_of::<SHFILEINFOW>() as u32,
+                SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX | SHGFI_SMALLICON,
+            );
             self.icon_shut = fi.iIcon;
-            SHGetFileInfoW(w!("folder"), FILE_ATTRIBUTE_DIRECTORY, Some(&mut fi), std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_OPENICON);
+            SHGetFileInfoW(
+                w!("folder"),
+                FILE_ATTRIBUTE_DIRECTORY,
+                Some(&mut fi),
+                std::mem::size_of::<SHFILEINFOW>() as u32,
+                SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_OPENICON,
+            );
             self.icon_open = fi.iIcon;
             let style = GetWindowLongW(tr, GWL_STYLE);
             SetWindowLongW(tr, GWL_STYLE, style | LVS_SHAREIMAGELISTS as i32);
-            SendMessageW(tr, LVM_SETIMAGELIST, WPARAM(LVSIL_SMALL as usize), LPARAM(il as isize));
+            SendMessageW(
+                tr,
+                LVM_SETIMAGELIST,
+                WPARAM(LVSIL_SMALL as usize),
+                LPARAM(il as isize),
+            );
         }
-        self.ctl(Some(0), ID_HINT, w!("STATIC"), "이름을 누르면 하나만, 체크하면 여러 개를 고릅니다.", WINDOW_STYLE(0), WINDOW_EX_STYLE(0));
-        let p = self.ctl(Some(0), ID_PATH, w!("STATIC"), "왼쪽에서 폴더를 고르면 안의 파일이 여기에 나옵니다.", WINDOW_STYLE(0xC | 0x4000), WINDOW_EX_STYLE(0));
+        self.ctl(
+            Some(0),
+            ID_HINT,
+            w!("STATIC"),
+            "이름을 누르면 하나만, 체크하면 여러 개를 고릅니다.",
+            WINDOW_STYLE(0),
+            WINDOW_EX_STYLE(0),
+        );
+        let p = self.ctl(
+            Some(0),
+            ID_PATH,
+            w!("STATIC"),
+            "왼쪽에서 폴더를 고르면 안의 파일이 여기에 나옵니다.",
+            WINDOW_STYLE(0xC | 0x4000),
+            WINDOW_EX_STYLE(0),
+        );
         unsafe {
             SendMessageW(p, WM_SETFONT, WPARAM(self.bold.0 as usize), LPARAM(1));
         }
-        self.ctl(Some(0), ID_FMTL, w!("STATIC"), "압축할 형식", WINDOW_STYLE(0), WINDOW_EX_STYLE(0));
-        for (i, n) in ["PNG", "TIFF", "TGA", "EXR", "DPX"].iter().enumerate() {
-            let h = self.ctl(Some(0), ID_CHIP + i, w!("BUTTON"), n, WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32), WINDOW_EX_STYLE(0));
-            if i > 2 {
-                unsafe {
-                    let _ = EnableWindow(h, false);
-                }
-            }
-        }
-        self.ctl(Some(0), ID_FMTSET, w!("BUTTON"), "미리 체크할 형식...", WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32), WINDOW_EX_STYLE(0));
-        self.list(0, ID_GRP, &[("파일 묶음", 260, false), ("위치", 120, false), ("형식", 110, false), ("장수", 60, true), ("크기", 70, true), ("압축", 170, false)], true);
-        let ask = self.ctl(Some(0), ID_ASK, w!("BUTTON"), "끝나면 원본 PNG를 지울지 묻기", WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32), WINDOW_EX_STYLE(0));
+        self.ctl(
+            Some(0),
+            ID_FMTL,
+            w!("STATIC"),
+            "체크한 파일을 모두 압축합니다. 파일마다 가장 잘 줄어드는 방법을 프로그램이 고릅니다.",
+            WINDOW_STYLE(0),
+            WINDOW_EX_STYLE(0),
+        );
+        self.list(
+            0,
+            ID_GRP,
+            &[
+                ("파일 묶음", 230, false),
+                ("위치", 110, false),
+                ("형식", 90, false),
+                ("장수", 56, true),
+                ("크기", 66, true),
+                ("방법", 170, false),
+                ("예상", 66, true),
+            ],
+            true,
+        );
+        let ask = self.ctl(
+            Some(0),
+            ID_ASK,
+            w!("BUTTON"),
+            "끝나면 원본을 지울지 묻기",
+            WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
+            WINDOW_EX_STYLE(0),
+        );
         unsafe {
             SendMessageW(ask, BM_SETCHECK, WPARAM(1), LPARAM(0));
         }
-        let sum = self.ctl(Some(0), ID_SUM, w!("STATIC"), "", WINDOW_STYLE(0), WINDOW_EX_STYLE(0));
+        let sum = self.ctl(
+            Some(0),
+            ID_SUM,
+            w!("STATIC"),
+            "",
+            WINDOW_STYLE(0),
+            WINDOW_EX_STYLE(0),
+        );
         unsafe {
             SendMessageW(sum, WM_SETFONT, WPARAM(self.bold.0 as usize), LPARAM(1));
         }
         let st = self.btn(0, ID_START, "용량 줄이기 시작");
         unsafe {
-            SendMessageW(st, BM_SETSTYLE, WPARAM(BS_DEFPUSHBUTTON as usize), LPARAM(1));
+            SendMessageW(
+                st,
+                BM_SETSTYLE,
+                WPARAM(BS_DEFPUSHBUTTON as usize),
+                LPARAM(1),
+            );
         }
         // ── 압축한 폴더
-        self.list(1, ID_ARCH, &[("이름", 220, false), ("종류", 90, false), ("지금", 80, true), ("원래", 80, true), ("상태", 250, false), ("날짜", 120, false), ("위치", 300, false)], false);
-        self.btn(1, ID_BACK, "PNG로 되돌리기");
-        self.btn(1, ID_DEL, "원본 PNG 지우기");
+        self.list(
+            1,
+            ID_ARCH,
+            &[
+                ("이름", 220, false),
+                ("종류", 90, false),
+                ("지금", 80, true),
+                ("원래", 80, true),
+                ("상태", 250, false),
+                ("날짜", 120, false),
+                ("위치", 300, false),
+            ],
+            false,
+        );
+        self.ctl(
+            Some(1),
+            ID_VL1,
+            w!("STATIC"),
+            "원래 폴더 구조",
+            WINDOW_STYLE(0),
+            WINDOW_EX_STYLE(0),
+        );
+        self.ctl(
+            Some(1),
+            ID_VL2,
+            w!("STATIC"),
+            "미리보기 (되돌리지 않고 봄)",
+            WINDOW_STYLE(0),
+            WINDOW_EX_STYLE(0),
+        );
+        let v = self.list(
+            1,
+            ID_VSCN,
+            &[
+                ("원래 위치", 300, false),
+                ("파일", 60, true),
+                ("원래", 70, true),
+                ("지금", 70, true),
+                ("PC에", 130, false),
+            ],
+            false,
+        );
+        unsafe {
+            // 여러 줄을 골라 일부만 되돌린다
+            let st = GetWindowLongPtrW(v, GWL_STYLE);
+            SetWindowLongPtrW(v, GWL_STYLE, st & !(LVS_SINGLESEL as isize));
+            let th = self.ctl(
+                Some(1),
+                ID_VTH,
+                WC_LISTVIEWW,
+                "",
+                WS_TABSTOP
+                    | WS_BORDER
+                    | WINDOW_STYLE((LVS_ICON | LVS_SHOWSELALWAYS | LVS_SINGLESEL) as u32),
+                WINDOW_EX_STYLE(0),
+            );
+            let ex = LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP;
+            SendMessageW(
+                th,
+                LVM_SETEXTENDEDLISTVIEWSTYLE,
+                WPARAM(ex as usize),
+                LPARAM(ex as isize),
+            );
+            let _ = SetWindowTheme(th, w!("Explorer"), None);
+            self.thumbs = ImageList_Create(160, 100, ILC_COLOR24, 8, 8);
+            SendMessageW(
+                th,
+                LVM_SETIMAGELIST,
+                WPARAM(LVSIL_NORMAL as usize),
+                LPARAM(self.thumbs.0 as isize),
+            );
+        }
+        self.btn(1, ID_BACK, "모두 되돌리기...");
+        self.btn(1, ID_PART, "일부만 되돌리기...");
+        self.btn(1, ID_DEL, "원본 지우기...");
         self.btn(1, ID_CONT, "이어하기");
         self.btn(1, ID_OPEN, "폴더 열기");
         self.btn(1, ID_EXT, "외장 백업에서 복원 (브라우저)");
         // ── 작업
-        self.list(2, ID_JOBS, &[("작업", 330, false), ("상태", 170, false), ("진행", 70, true), ("남은 시간", 120, false)], false);
-        let jt = self.ctl(Some(2), ID_JT, w!("STATIC"), "", WINDOW_STYLE(0xC | 0x4000), WINDOW_EX_STYLE(0));
+        self.list(
+            2,
+            ID_JOBS,
+            &[
+                ("작업", 330, false),
+                ("상태", 170, false),
+                ("진행", 70, true),
+                ("남은 시간", 120, false),
+            ],
+            false,
+        );
+        let jt = self.ctl(
+            Some(2),
+            ID_JT,
+            w!("STATIC"),
+            "",
+            WINDOW_STYLE(0xC | 0x4000),
+            WINDOW_EX_STYLE(0),
+        );
         unsafe {
             SendMessageW(jt, WM_SETFONT, WPARAM(self.big.0 as usize), LPARAM(1));
         }
-        self.ctl(Some(2), ID_PROG, PROGRESS_CLASSW, "", WINDOW_STYLE(PBS_SMOOTH), WINDOW_EX_STYLE(0));
+        self.ctl(
+            Some(2),
+            ID_PROG,
+            PROGRESS_CLASSW,
+            "",
+            WINDOW_STYLE(PBS_SMOOTH),
+            WINDOW_EX_STYLE(0),
+        );
         unsafe {
             SendMessageW(self.c[&ID_PROG], PBM_SETRANGE32, WPARAM(0), LPARAM(1000));
         }
-        self.ctl(Some(2), ID_JD, w!("STATIC"), "", WINDOW_STYLE(0), WINDOW_EX_STYLE(0));
-        self.list(2, ID_SCN, &[("씬", 300, false), ("상태", 260, false), ("크기", 180, true)], false);
+        self.ctl(
+            Some(2),
+            ID_JD,
+            w!("STATIC"),
+            "",
+            WINDOW_STYLE(0),
+            WINDOW_EX_STYLE(0),
+        );
+        self.list(
+            2,
+            ID_SCN,
+            &[
+                ("씬", 280, false),
+                ("방법", 150, false),
+                ("상태", 220, false),
+                ("크기", 170, true),
+            ],
+            false,
+        );
         self.btn(2, ID_PAUSE, "일시정지");
         self.btn(2, ID_STOP, "중지");
-        self.btn(2, ID_JDEL, "원본 PNG 지우기...");
+        self.btn(2, ID_JDEL, "원본 지우기...");
         self.btn(2, ID_DISK, "디스크 고르기...");
         self.btn(2, ID_REPORT, "확인할 파일 보기");
         self.btn(2, ID_CLEAR, "목록에서 지우기");
-        self.status = self.ctl(None, ID_STATUS, STATUSCLASSNAMEW, "엔진과 연결하는 중...", WS_VISIBLE | WINDOW_STYLE(SBARS_SIZEGRIP), WINDOW_EX_STYLE(0));
+        self.status = self.ctl(
+            None,
+            ID_STATUS,
+            STATUSCLASSNAMEW,
+            "엔진과 연결하는 중...",
+            WS_VISIBLE | WINDOW_STYLE(SBARS_SIZEGRIP),
+            WINDOW_EX_STYLE(0),
+        );
         self.show_page(0);
     }
 
@@ -575,9 +967,24 @@ impl Ui {
             let m = self.s(10);
             let top = self.s(4);
             let _ = MoveWindow(self.tab, m, top + m / 2, w - 2 * m, h - top - m, true);
-            let mut r = RECT { left: m, top: top + m / 2, right: w - m, bottom: h - m / 2 };
-            SendMessageW(self.tab, TCM_ADJUSTRECT, WPARAM(0), LPARAM(&mut r as *mut _ as isize));
-            let (x0, y0, x1, y1) = (r.left + self.s(6), r.top + self.s(8), r.right - self.s(6), r.bottom - self.s(6));
+            let mut r = RECT {
+                left: m,
+                top: top + m / 2,
+                right: w - m,
+                bottom: h - m / 2,
+            };
+            SendMessageW(
+                self.tab,
+                TCM_ADJUSTRECT,
+                WPARAM(0),
+                LPARAM(&mut r as *mut _ as isize),
+            );
+            let (x0, y0, x1, y1) = (
+                r.left + self.s(6),
+                r.top + self.s(8),
+                r.right - self.s(6),
+                r.bottom - self.s(6),
+            );
             let bh = self.s(30);
             let gap = self.s(8);
             let mv = |id: usize, x: i32, y: i32, ww: i32, hh: i32| {
@@ -587,12 +994,26 @@ impl Ui {
             match self.page {
                 0 => {
                     let bw = self.s(120);
-                    let lw = (x1 - x0 - 2 * bw - 2 * gap - self.s(300)).min(self.s(440)).max(self.s(200));
+                    let lw = (x1 - x0 - 2 * bw - 2 * gap - self.s(300))
+                        .min(self.s(440))
+                        .max(self.s(200));
                     mv(ID_LOC, x0, y0, lw, self.s(300));
                     mv(ID_ADD, x0 + lw + gap, y0 - 1, bw, bh);
                     mv(ID_DROP, x0 + lw + bw + 2 * gap, y0 - 1, bw, bh);
-                    mv(ID_WAY_S, x1 - self.s(240), y0 + self.s(4), self.s(110), self.s(22));
-                    mv(ID_WAY_D, x1 - self.s(124), y0 + self.s(4), self.s(124), self.s(22));
+                    mv(
+                        ID_WAY_S,
+                        x1 - self.s(240),
+                        y0 + self.s(4),
+                        self.s(110),
+                        self.s(22),
+                    );
+                    mv(
+                        ID_WAY_D,
+                        x1 - self.s(124),
+                        y0 + self.s(4),
+                        self.s(124),
+                        self.s(22),
+                    );
                     let ly = y0 + bh + gap;
                     let foot = self.s(58);
                     let bottom = y1 - foot;
@@ -602,23 +1023,52 @@ impl Ui {
                     let rx = x0 + tw + gap;
                     let rw = x1 - rx;
                     mv(ID_PATH, rx, ly + self.s(2), rw, self.s(22));
-                    mv(ID_FMTL, rx, ly + self.s(30), self.s(80), self.s(20));
-                    let mut cx = rx + self.s(84);
-                    for i in 0..5 {
-                        mv(ID_CHIP + i, cx, ly + self.s(28), self.s(58), self.s(22));
-                        cx += self.s(62);
-                    }
-                    mv(ID_FMTSET, cx + self.s(6), ly + self.s(25), self.s(140), self.s(28));
+                    mv(ID_FMTL, rx, ly + self.s(30), rw, self.s(20));
                     let gy = ly + self.s(58);
                     mv(ID_GRP, rx, gy, rw, bottom - gy - self.s(6));
-                    mv(ID_SUM, x0, bottom + self.s(10), x1 - x0 - self.s(470), self.s(40));
-                    mv(ID_ASK, x1 - self.s(460), bottom + self.s(16), self.s(260), self.s(24));
-                    mv(ID_START, x1 - self.s(190), bottom + self.s(10), self.s(190), self.s(36));
+                    mv(
+                        ID_SUM,
+                        x0,
+                        bottom + self.s(10),
+                        x1 - x0 - self.s(470),
+                        self.s(40),
+                    );
+                    mv(
+                        ID_ASK,
+                        x1 - self.s(460),
+                        bottom + self.s(16),
+                        self.s(260),
+                        self.s(24),
+                    );
+                    mv(
+                        ID_START,
+                        x1 - self.s(190),
+                        bottom + self.s(10),
+                        self.s(190),
+                        self.s(36),
+                    );
                 }
                 1 => {
-                    mv(ID_ARCH, x0, y0, x1 - x0, y1 - y0 - bh - gap);
+                    let ah = (y1 - y0 - bh) * 36 / 100;
+                    mv(ID_ARCH, x0, y0, x1 - x0, ah);
+                    let ly = y0 + ah + self.s(12);
+                    let lw = (x1 - x0) * 52 / 100;
+                    let rx = x0 + lw + gap;
+                    mv(ID_VL1, x0, ly, lw, self.s(20));
+                    mv(ID_VL2, rx, ly, x1 - rx, self.s(20));
+                    let vy = ly + self.s(24);
+                    let vh = y1 - bh - gap - vy;
+                    mv(ID_VSCN, x0, vy, lw, vh);
+                    mv(ID_VTH, rx, vy, x1 - rx, vh);
                     let mut x = x0;
-                    for (id, ww) in [(ID_BACK, 130), (ID_DEL, 130), (ID_CONT, 90), (ID_OPEN, 90), (ID_EXT, 210)] {
+                    for (id, ww) in [
+                        (ID_BACK, 130),
+                        (ID_PART, 140),
+                        (ID_DEL, 110),
+                        (ID_CONT, 90),
+                        (ID_OPEN, 90),
+                        (ID_EXT, 210),
+                    ] {
                         mv(id, x, y1 - bh, self.s(ww), bh);
                         x += self.s(ww) + gap;
                     }
@@ -635,21 +1085,38 @@ impl Ui {
                     y += self.s(44);
                     mv(ID_SCN, x0, y, x1 - x0, y1 - y - bh - gap);
                     let mut x = x0;
-                    for (id, ww) in [(ID_PAUSE, 90), (ID_STOP, 80), (ID_JDEL, 140), (ID_DISK, 120), (ID_REPORT, 130), (ID_CLEAR, 120)] {
+                    for (id, ww) in [
+                        (ID_PAUSE, 90),
+                        (ID_STOP, 80),
+                        (ID_JDEL, 140),
+                        (ID_DISK, 120),
+                        (ID_REPORT, 130),
+                        (ID_CLEAR, 120),
+                    ] {
                         mv(id, x, y1 - bh, self.s(ww), bh);
                         x += self.s(ww) + gap;
                     }
                 }
             }
             let parts = [self.s(360), self.s(620), -1];
-            SendMessageW(self.status, SB_SETPARTS, WPARAM(3), LPARAM(parts.as_ptr() as isize));
+            SendMessageW(
+                self.status,
+                SB_SETPARTS,
+                WPARAM(3),
+                LPARAM(parts.as_ptr() as isize),
+            );
         }
     }
 
     // ───────── 상태 받기 ─────────
 
     fn on_state(&mut self, up: Update) {
-        let old: HashMap<String, String> = self.st.jobs.iter().map(|j| (j.id.clone(), j.state.clone())).collect();
+        let old: HashMap<String, String> = self
+            .st
+            .jobs
+            .iter()
+            .map(|j| (j.id.clone(), j.state.clone()))
+            .collect();
         self.st = up.st;
         if let Some(l) = up.locs {
             self.locs = l;
@@ -660,7 +1127,10 @@ impl Ui {
         let mut jump = None;
         for j in &self.st.jobs {
             let p = j.pct();
-            self.eta.entry(j.id.clone()).or_default().tick(p, j.state == "running" && !j.paused && !j.auto);
+            self.eta
+                .entry(j.id.clone())
+                .or_default()
+                .tick(p, j.state == "running" && !j.paused && !j.auto);
             // 새로 시작한 작업은 작업 탭으로
             if !self.first && !old.contains_key(&j.id) && j.live() {
                 jump = Some(j.id.clone());
@@ -674,13 +1144,25 @@ impl Ui {
             }
         }
         // 줄이기가 끝나면 원본 지우기를 물어본다 (한 번만)
-        let done: Vec<(String, String)> = self.st.jobs.iter().filter(|j| j.typ == "shrink" && j.state == "done" && j.end == "a").map(|j| (j.id.clone(), j.arch.clone())).collect();
+        let done: Vec<(String, String)> = self
+            .st
+            .jobs
+            .iter()
+            .filter(|j| j.typ == "shrink" && j.state == "done" && j.end == "a")
+            .map(|j| (j.id.clone(), j.arch.clone()))
+            .collect();
         for (id, arch) in done {
             if self.first {
                 self.asked.insert(id);
                 continue;
             }
-            if self.asked.insert(id) && self.st.archives.iter().any(|a| a.id == arch && a.deleted < a.files) {
+            if self.asked.insert(id)
+                && self
+                    .st
+                    .archives
+                    .iter()
+                    .any(|a| a.id == arch && a.deleted < a.files)
+            {
                 unsafe {
                     if GetForegroundWindow() == self.hwnd {
                         let h = self.hwnd;
@@ -694,13 +1176,22 @@ impl Ui {
             }
         }
         if let Some(f) = &self.st.cfg.fmts {
-            self.fmts = f.iter().filter(|(_, v)| **v).map(|(k, _)| k.clone()).collect();
+            self.fmts = f
+                .iter()
+                .filter(|(_, v)| **v)
+                .map(|(k, _)| k.clone())
+                .collect();
         }
         if self.focus.is_empty() || self.focus_node().is_none() {
             // 처음에는 줄일 PNG 가 있는 첫 폴더를 끝까지 펼쳐 보여 준다 (체크는 하지 않음)
             let mut f = self.tree.top.iter().copied().find(|&i| self.tree.vis(i));
             while let Some(i) = f {
-                match self.tree.nodes[i].kids.iter().copied().find(|&k| self.tree.vis(k)) {
+                match self.tree.nodes[i]
+                    .kids
+                    .iter()
+                    .copied()
+                    .find(|&k| self.tree.vis(k))
+                {
                     Some(k) => {
                         self.tree.open.insert(self.tree.nodes[i].key.clone());
                         f = Some(k)
@@ -724,8 +1215,17 @@ impl Ui {
         unsafe {
             SendMessageW(h, CB_RESETCONTENT, WPARAM(0), LPARAM(0));
             for l in &self.locs {
-                let t = if l.rel.is_empty() { format!("{}  (기본 작업 폴더)", l.path) } else { l.path.clone() };
-                SendMessageW(h, CB_ADDSTRING, WPARAM(0), LPARAM(wide(&t).as_ptr() as isize));
+                let t = if l.rel.is_empty() {
+                    format!("{}  (기본 작업 폴더)", l.path)
+                } else {
+                    l.path.clone()
+                };
+                SendMessageW(
+                    h,
+                    CB_ADDSTRING,
+                    WPARAM(0),
+                    LPARAM(wide(&t).as_ptr() as isize),
+                );
             }
             SendMessageW(h, CB_SETCURSEL, WPARAM(self.loc), LPARAM(0));
         }
@@ -735,7 +1235,10 @@ impl Ui {
         if let Some(l) = self.locs.get(self.loc).cloned() {
             self.tree.load(&l);
         } else {
-            self.tree = Tree { shrink: self.tree.shrink, ..Default::default() };
+            self.tree = Tree {
+                shrink: self.tree.shrink,
+                ..Default::default()
+            };
         }
         self.rows = self.tree.rows();
     }
@@ -746,7 +1249,12 @@ impl Ui {
 
     fn set_count(&self, id: usize, n: usize) {
         unsafe {
-            SendMessageW(self.c[&id], LVM_SETITEMCOUNT, WPARAM(n), LPARAM((LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL) as isize));
+            SendMessageW(
+                self.c[&id],
+                LVM_SETITEMCOUNT,
+                WPARAM(n),
+                LPARAM((LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL) as isize),
+            );
             let _ = InvalidateRect(self.c[&id], None, false);
         }
     }
@@ -765,7 +1273,12 @@ impl Ui {
 
     fn status_text(&self, part: usize, t: &str) {
         unsafe {
-            SendMessageW(self.status, SB_SETTEXTW, WPARAM(part), LPARAM(wide(t).as_ptr() as isize));
+            SendMessageW(
+                self.status,
+                SB_SETTEXTW,
+                WPARAM(part),
+                LPARAM(wide(t).as_ptr() as isize),
+            );
         }
     }
 
@@ -790,15 +1303,33 @@ impl Ui {
         self.status_text(1, &format!("이 PC 남은 공간 {}", sz(st.free as i64)));
         let live: Vec<&Job> = st.jobs.iter().filter(|j| j.live()).collect();
         let jt = match live.first() {
-            Some(j) => format!("{} {}%{}", j.verb(true), j.pct().floor(), if live.len() > 1 { format!(" 외 {}개", live.len() - 1) } else { String::new() }),
+            Some(j) => format!(
+                "{} {}%{}",
+                j.verb(true),
+                j.pct().floor(),
+                if live.len() > 1 {
+                    format!(" 외 {}개", live.len() - 1)
+                } else {
+                    String::new()
+                }
+            ),
             None if st.version.is_empty() => String::new(),
             None => format!("버전 {}", st.version),
         };
         self.status_text(2, &jt);
         unsafe {
             let t = wide(&format!("작업 ({})", live.len()));
-            let it = TCITEMW { mask: TCIF_TEXT, pszText: PWSTR(t.as_ptr() as *mut u16), ..Default::default() };
-            SendMessageW(self.tab, TCM_SETITEMW, WPARAM(2), LPARAM(&it as *const _ as isize));
+            let it = TCITEMW {
+                mask: TCIF_TEXT,
+                pszText: PWSTR(t.as_ptr() as *mut u16),
+                ..Default::default()
+            };
+            SendMessageW(
+                self.tab,
+                TCM_SETITEMW,
+                WPARAM(2),
+                LPARAM(&it as *const _ as isize),
+            );
         }
         match self.page {
             0 => self.refresh_tree(),
@@ -827,18 +1358,6 @@ impl Ui {
             unsafe {
                 let _ = InvalidateRect(self.c[&ID_GRP], None, false);
             }
-            for (i, f) in ["PNG", "TIFF", "TGA"].iter().enumerate() {
-                let all: Vec<&Group> = self.groups.iter().filter(|g| g.can() && g.fmt.contains(f)).collect();
-                let on = all.iter().filter(|g| self.group_on(g)).count();
-                let st = if all.is_empty() || on == 0 { 0 } else if on == all.len() { 1 } else { 2 };
-                unsafe {
-                    let h = self.c[&(ID_CHIP + i)];
-                    let style = GetWindowLongW(h, GWL_STYLE);
-                    SetWindowLongW(h, GWL_STYLE, (style & !0xF) | if st == 2 { BS_AUTO3STATE } else { BS_AUTOCHECKBOX } as i32);
-                    SendMessageW(h, BM_SETCHECK, WPARAM(st), LPARAM(0));
-                    let _ = EnableWindow(h, !all.is_empty());
-                }
-            }
         }
         let l = self.locs.get(self.loc);
         let t = if self.locs.is_empty() || self.st.scanning && self.tree.nodes.is_empty() {
@@ -848,46 +1367,201 @@ impl Ui {
         } else if l.is_some_and(|l| l.pin) {
             "모든 폴더가 '건드리지 않음'으로 설정되어 있습니다. 도구 메뉴의 상세 설정에서 풀 수 있습니다.".into()
         } else if self.tree.nodes.is_empty() {
-            format!("이 위치에서 폴더를 찾지 못했습니다 (파일 {}개).", nf(l.map(|l| l.files).unwrap_or(0)))
+            format!(
+                "이 위치에서 폴더를 찾지 못했습니다 (파일 {}개).",
+                nf(l.map(|l| l.files).unwrap_or(0))
+            )
         } else if pick.is_empty() {
-            if sh { "줄일 폴더를 고르세요." } else { "백업할 폴더를 고르세요." }.into()
+            if sh {
+                "압축할 폴더를 고르세요."
+            } else {
+                "백업할 폴더를 고르세요."
+            }
+            .into()
         } else if sh {
-            format!("{}개 폴더, PNG {} 선택\n무손실로 줄인 뒤 원본과 픽셀까지 같은지 확인합니다.", pick.len(), sz(total))
+            format!("{}개 폴더, {} 선택\n줄인 뒤 원본과 같은지 모두 확인합니다. 일반 압축은 끝나야 얼마나 줄었는지 압니다.", pick.len(), sz(total))
         } else {
-            format!("{}개 폴더, {}를 외장 디스크에 백업합니다.", pick.len(), sz(total))
+            format!(
+                "{}개 폴더, {}를 외장 디스크에 백업합니다.",
+                pick.len(),
+                sz(total)
+            )
         };
         self.text(ID_SUM, &t);
-        self.text(ID_START, if sh { "용량 줄이기 시작" } else { "외장으로 백업 시작" });
+        self.text(
+            ID_START,
+            if sh {
+                "압축 시작"
+            } else {
+                "외장으로 백업 시작"
+            },
+        );
         self.enable(ID_START, !pick.is_empty() && (!sh || self.st.ffmpeg));
         self.enable(ID_DROP, l.is_some_and(|l| !l.rel.is_empty()));
         unsafe {
-            let t = wide(if sh { "줄일 PNG" } else { "백업할 용량" });
-            let c = LVCOLUMNW { mask: LVCF_TEXT, pszText: PWSTR(t.as_ptr() as *mut u16), ..Default::default() };
-            SendMessageW(self.c[&ID_TREE], LVM_SETCOLUMNW, WPARAM(1), LPARAM(&c as *const _ as isize));
+            let t = wide(if sh { "크기" } else { "백업할 용량" });
+            let c = LVCOLUMNW {
+                mask: LVCF_TEXT,
+                pszText: PWSTR(t.as_ptr() as *mut u16),
+                ..Default::default()
+            };
+            SendMessageW(
+                self.c[&ID_TREE],
+                LVM_SETCOLUMNW,
+                WPARAM(1),
+                LPARAM(&c as *const _ as isize),
+            );
         }
     }
 
     fn refresh_arch(&mut self) {
         let mut v: Vec<usize> = (0..self.st.archives.len()).collect();
-        v.sort_by(|&a, &b| self.st.archives[b].created.cmp(&self.st.archives[a].created));
+        v.sort_by(|&a, &b| {
+            self.st.archives[b]
+                .created
+                .cmp(&self.st.archives[a].created)
+        });
         self.arch = v;
         self.set_count(ID_ARCH, self.arch.len());
+        if self.sel_idx(ID_ARCH).is_none() && !self.arch.is_empty() {
+            // 처음에는 가장 최근 것을 골라 구조와 미리보기를 보여 준다
+            let it = LVITEMW {
+                stateMask: LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0),
+                state: LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0),
+                ..Default::default()
+            };
+            unsafe {
+                SendMessageW(
+                    self.c[&ID_ARCH],
+                    LVM_SETITEMSTATE,
+                    WPARAM(0),
+                    LPARAM(&it as *const _ as isize),
+                );
+            }
+            return; // 고른 뒤 다시 불린다
+        }
         let a = self.sel_arch().cloned();
         let busy = a.as_ref().is_some_and(|a| self.busy_arch(&a.id));
-        self.enable(ID_BACK, a.as_ref().is_some_and(|a| a.in_place() && a.deleted > 0 && !busy));
-        self.enable(ID_DEL, a.as_ref().is_some_and(|a| a.done && a.deleted < a.files && !busy));
+        self.enable(
+            ID_BACK,
+            a.as_ref()
+                .is_some_and(|a| a.in_place() && a.deleted > 0 && !busy),
+        );
+        let part = a.as_ref().is_some_and(|a| a.in_place() && !busy)
+            && self.sel_scenes().iter().any(|s| s.back_ok());
+        self.enable(ID_PART, part);
+        let sig = a
+            .as_ref()
+            .map(|a| format!("{}|{}|{}|{}", a.id, a.files, a.deleted, a.done))
+            .unwrap_or_default();
+        if sig != self.scenes_sig {
+            self.scenes_sig = sig;
+            self.load_scenes(a.as_ref().map(|a| a.id.clone()));
+        }
+        self.enable(
+            ID_DEL,
+            a.as_ref()
+                .is_some_and(|a| a.done && a.deleted < a.files && !busy),
+        );
         self.enable(ID_CONT, a.as_ref().is_some_and(|a| !a.done && !busy));
         self.enable(ID_OPEN, a.is_some());
         self.enable(ID_EXT, a.as_ref().is_some_and(|a| !a.in_place()));
     }
 
+    /// 압축한 폴더의 원래 구조와 미리보기를 채운다
+    fn load_scenes(&mut self, id: Option<String>) {
+        self.scenes = id
+            .and_then(|id| self.api.call("scenes", &json!({"id": id})).ok())
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        self.scenes.sort_by(|a, b| a.name.cmp(&b.name));
+        self.set_count(ID_VSCN, self.scenes.len());
+        let th = self.c[&ID_VTH];
+        unsafe {
+            SendMessageW(th, LVM_DELETEALLITEMS, WPARAM(0), LPARAM(0));
+            let _ = ImageList_Remove(self.thumbs, -1);
+            let mut n = 0;
+            for (i, s) in self.scenes.iter().enumerate() {
+                if s.thumb.is_empty() {
+                    continue;
+                }
+                let Ok(h) = LoadImageW(
+                    None,
+                    PCWSTR(wide(&s.thumb).as_ptr()),
+                    IMAGE_BITMAP,
+                    0,
+                    0,
+                    LR_LOADFROMFILE,
+                ) else {
+                    continue;
+                };
+                let bm = HBITMAP(h.0);
+                let k = ImageList_Add(self.thumbs, bm, HBITMAP::default());
+                let _ = DeleteObject(bm);
+                if k < 0 {
+                    continue;
+                }
+                let t = wide(&base(&s.name));
+                let it = LVITEMW {
+                    mask: LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM,
+                    iItem: n,
+                    pszText: PWSTR(t.as_ptr() as *mut u16),
+                    iImage: k,
+                    lParam: LPARAM(i as isize),
+                    ..Default::default()
+                };
+                SendMessageW(
+                    th,
+                    LVM_INSERTITEMW,
+                    WPARAM(0),
+                    LPARAM(&it as *const _ as isize),
+                );
+                n += 1;
+            }
+        }
+    }
+
+    fn sel_scenes(&self) -> Vec<Piece> {
+        let h = self.c[&ID_VSCN];
+        let mut out = Vec::new();
+        let mut i = -1isize;
+        loop {
+            i = unsafe {
+                SendMessageW(
+                    h,
+                    LVM_GETNEXTITEM,
+                    WPARAM(i as usize),
+                    LPARAM(LVNI_SELECTED as isize),
+                )
+                .0
+            };
+            if i < 0 {
+                break;
+            }
+            if let Some(s) = self.scenes.get(i as usize) {
+                out.push(s.clone());
+            }
+        }
+        out
+    }
+
     fn sel_idx(&self, id: usize) -> Option<usize> {
-        let r = unsafe { SendMessageW(self.c[&id], LVM_GETNEXTITEM, WPARAM(usize::MAX), LPARAM(LVNI_SELECTED as isize)).0 };
+        let r = unsafe {
+            SendMessageW(
+                self.c[&id],
+                LVM_GETNEXTITEM,
+                WPARAM(usize::MAX),
+                LPARAM(LVNI_SELECTED as isize),
+            )
+            .0
+        };
         (r >= 0).then_some(r as usize)
     }
 
     fn sel_arch(&self) -> Option<&Arch> {
-        self.sel_idx(ID_ARCH).and_then(|i| self.arch.get(i)).map(|&i| &self.st.archives[i])
+        self.sel_idx(ID_ARCH)
+            .and_then(|i| self.arch.get(i))
+            .map(|&i| &self.st.archives[i])
     }
 
     fn cur_job(&self) -> Option<&Job> {
@@ -899,13 +1573,34 @@ impl Ui {
         v.reverse();
         self.jobs = v;
         if self.cur_job().is_none() {
-            self.job = self.st.jobs.iter().rev().find(|j| j.live()).or(self.st.jobs.last()).map(|j| j.id.clone()).unwrap_or_default();
+            self.job = self
+                .st
+                .jobs
+                .iter()
+                .rev()
+                .find(|j| j.live())
+                .or(self.st.jobs.last())
+                .map(|j| j.id.clone())
+                .unwrap_or_default();
         }
         self.set_count(ID_JOBS, self.jobs.len());
-        if let Some(pos) = self.jobs.iter().position(|&i| self.st.jobs[i].id == self.job) {
+        if let Some(pos) = self
+            .jobs
+            .iter()
+            .position(|&i| self.st.jobs[i].id == self.job)
+        {
             unsafe {
-                let it = LVITEMW { stateMask: LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0), state: LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0), ..Default::default() };
-                SendMessageW(self.c[&ID_JOBS], LVM_SETITEMSTATE, WPARAM(pos), LPARAM(&it as *const _ as isize));
+                let it = LVITEMW {
+                    stateMask: LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0),
+                    state: LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0),
+                    ..Default::default()
+                };
+                SendMessageW(
+                    self.c[&ID_JOBS],
+                    LVM_SETITEMSTATE,
+                    WPARAM(pos),
+                    LPARAM(&it as *const _ as isize),
+                );
             }
         }
         let Some(j) = self.cur_job().cloned() else {
@@ -929,7 +1624,9 @@ impl Ui {
             "running" if j.paused => format!("{} - 일시정지", name),
             "running" if j.auto => format!("{} - 렌더 중이라 잠시 멈춤", name),
             "running" => format!("{} - {} 중", name, j.verb(inp)),
-            "done" if !j.report.is_empty() => format!("{} - 끝남, 확인할 파일 {}개", name, j.report.len()),
+            "done" if !j.report.is_empty() => {
+                format!("{} - 끝남, 확인할 파일 {}개", name, j.report.len())
+            }
             "done" => format!("{} - {} 끝", name, j.verb(inp)),
             "canceled" => format!("{} - 중지함", name),
             _ => format!("{} - 끝내지 못함", name),
@@ -937,9 +1634,25 @@ impl Ui {
         self.text(ID_JT, &head);
         let p = j.pct();
         unsafe {
-            SendMessageW(self.c[&ID_PROG], PBM_SETPOS, WPARAM((p * 10.0) as usize), LPARAM(0));
-            let ps = if j.paused || j.auto || j.state == "waiting" { PBST_PAUSED } else if j.state == "error" { PBST_ERROR } else { PBST_NORMAL };
-            SendMessageW(self.c[&ID_PROG], PBM_SETSTATE, WPARAM(ps as usize), LPARAM(0));
+            SendMessageW(
+                self.c[&ID_PROG],
+                PBM_SETPOS,
+                WPARAM((p * 10.0) as usize),
+                LPARAM(0),
+            );
+            let ps = if j.paused || j.auto || j.state == "waiting" {
+                PBST_PAUSED
+            } else if j.state == "error" {
+                PBST_ERROR
+            } else {
+                PBST_NORMAL
+            };
+            SendMessageW(
+                self.c[&ID_PROG],
+                PBM_SETSTATE,
+                WPARAM(ps as usize),
+                LPARAM(0),
+            );
         }
         let half = if j.typ == "backup" { 2 } else { 1 };
         let all = j.total / half;
@@ -947,13 +1660,40 @@ impl Ui {
         let mut d = if j.state == "done" {
             if j.scenes.is_some() {
                 let sc = j.scenes.as_ref().unwrap();
-                let (raw, out): (i64, i64) = sc.iter().fold((0, 0), |(r, o), x| (r + x.raw, o + if x.state == "skip" { x.raw } else { x.size }));
-                format!("{}를 {}로 줄였습니다. 원본과 같은지 모두 확인했습니다.", sz(raw), sz(out))
+                let (raw, out): (i64, i64) = sc.iter().fold((0, 0), |(r, o), x| {
+                    (
+                        r + x.raw,
+                        o + if x.state == "skip" { x.raw } else { x.size },
+                    )
+                });
+                format!(
+                    "{}를 {}로 줄였습니다. 원본과 같은지 모두 확인했습니다.",
+                    sz(raw),
+                    sz(out)
+                )
             } else {
-                format!("{} 끝. {}", sz(all), if j.report.is_empty() { "원본과 모두 같습니다." } else { "확인할 파일이 있습니다." })
+                format!(
+                    "{} 끝. {}",
+                    sz(all),
+                    if j.report.is_empty() {
+                        "원본과 모두 같습니다."
+                    } else {
+                        "확인할 파일이 있습니다."
+                    }
+                )
             }
         } else if all > 0 {
-            format!("{} 중 {} 끝 ({:.0}%)   남은 시간: {}", sz(all), sz((all as f64 * p / 100.0) as i64), p.floor(), if j.live() && j.state == "running" && !j.paused { mins(left) } else { "멈춰 있음".into() })
+            format!(
+                "{} 중 {} 끝 ({:.0}%)   남은 시간: {}",
+                sz(all),
+                sz((all as f64 * p / 100.0) as i64),
+                p.floor(),
+                if j.live() && j.state == "running" && !j.paused {
+                    mins(left)
+                } else {
+                    "멈춰 있음".into()
+                }
+            )
         } else {
             "준비하는 중".into()
         };
@@ -966,32 +1706,58 @@ impl Ui {
         self.text(ID_PAUSE, if j.paused { "계속" } else { "일시정지" });
         self.enable(ID_PAUSE, live && j.state != "queued");
         self.enable(ID_STOP, live);
-        self.enable(ID_JDEL, !live && a.as_ref().is_some_and(|a| a.done && a.deleted < a.files) && j.state == "done");
+        self.enable(
+            ID_JDEL,
+            !live && a.as_ref().is_some_and(|a| a.done && a.deleted < a.files) && j.state == "done",
+        );
         self.enable(ID_DISK, j.pick || (j.state == "waiting" && !inp));
         self.enable(ID_REPORT, !j.report.is_empty());
         self.enable(ID_CLEAR, !live);
     }
 
     /// 작업 아래 목록: 씬, 디스크 또는 단계
-    fn scene_rows(&self, j: &Job) -> Vec<[String; 3]> {
+    fn scene_rows(&self, j: &Job) -> Vec<[String; 4]> {
         let mut out = vec![];
         if let Some(sc) = &j.scenes {
             let f = if j.frames > 0 { j.frames } else { 0 };
             for x in sc {
                 let (s, size) = match x.state.as_str() {
-                    "done" => ("끝, 원본과 같음".to_string(), format!("{} → {}", sz(x.raw), sz(x.size))),
+                    "done" => (
+                        "끝, 원본과 같음".to_string(),
+                        format!("{} → {}", sz(x.raw), sz(x.size)),
+                    ),
                     "skip" => ("더 줄지 않아 그대로 둠".into(), sz(x.raw)),
-                    "run" if j.check => (format!("원본과 비교 {}/{}장", nf(j.frame), nf(f)), sz(x.raw)),
-                    "run" => (format!("줄이는 중 {}/{}장", nf(j.frame), nf(f.max(x.files))), sz(x.raw)),
+                    "run" if j.check => (
+                        format!("원본과 비교 {}/{}장", nf(j.frame), nf(f)),
+                        sz(x.raw),
+                    ),
+                    "run" => (
+                        format!("줄이는 중 {}/{}장", nf(j.frame), nf(f.max(x.files))),
+                        sz(x.raw),
+                    ),
                     _ => ("기다리는 중".into(), sz(x.raw)),
                 };
-                out.push([x.name.clone(), s, size]);
+                out.push([x.name.clone(), x.how.clone(), s, size]);
             }
             if j.end == "a" {
-                out.push(["원본 PNG 지우기".into(), if j.state == "done" { "물어본 뒤 지웁니다" } else { "끝나면 물어봅니다" }.into(), String::new()]);
+                out.push([
+                    "원본 지우기".into(),
+                    String::new(),
+                    if j.state == "done" {
+                        "물어본 뒤 지웁니다"
+                    } else {
+                        "끝나면 물어봅니다"
+                    }
+                    .into(),
+                    String::new(),
+                ]);
             }
         } else if let Some(ds) = j.disks.as_ref().filter(|d| !d.is_empty()) {
-            let c = if j.state == "done" { ds.len() } else { ds.iter().position(|d| *d == j.cur).unwrap_or(0) };
+            let c = if j.state == "done" {
+                ds.len()
+            } else {
+                ds.iter().position(|d| *d == j.cur).unwrap_or(0)
+            };
             for (i, d) in ds.iter().enumerate() {
                 let s = if i < c {
                     "복원 끝, 빼도 됩니다"
@@ -1002,7 +1768,7 @@ impl Ui {
                 } else {
                     "다음 차례"
                 };
-                out.push([d.clone(), s.into(), String::new()]);
+                out.push([d.clone(), String::new(), s.into(), String::new()]);
             }
         }
         out
@@ -1015,7 +1781,9 @@ impl Ui {
         let sub = di.item.iSubItem as usize;
         let text: String = match id {
             ID_TREE => {
-                let Some(&(n, depth)) = self.rows.get(i) else { return };
+                let Some(&(n, depth)) = self.rows.get(i) else {
+                    return;
+                };
                 let t = &self.tree;
                 let nd = &t.nodes[n];
                 let can = t.vis(n);
@@ -1024,19 +1792,38 @@ impl Ui {
                     di.item.iIndent = depth as i32;
                 }
                 if di.item.mask.0 & LVIF_IMAGE.0 != 0 {
-                    di.item.iImage = if t.open.contains(&nd.key) && !nd.kids.is_empty() { self.icon_open } else { self.icon_shut };
+                    di.item.iImage = if t.open.contains(&nd.key) && !nd.kids.is_empty() {
+                        self.icon_open
+                    } else {
+                        self.icon_shut
+                    };
                 }
                 if di.item.mask.0 & LVIF_STATE.0 != 0 {
-                    let s = if !can { 0 } else if t.whole(n) { 2 } else { 1 };
+                    let s = if !can {
+                        0
+                    } else if t.whole(n) {
+                        2
+                    } else {
+                        1
+                    };
                     di.item.state = LIST_VIEW_ITEM_STATE_FLAGS((s as u32) << 12);
                     di.item.stateMask = LVIS_STATEIMAGEMASK;
                 }
                 match sub {
                     0 if !self.glyph.is_invalid() => format!("     {}", nd.name),
-                    0 => format!("{}{}", if nd.kids.is_empty() { "    " } else if t.open.contains(&nd.key) { "▾ " } else { "▸ " }, nd.name),
+                    0 => format!(
+                        "{}{}",
+                        if nd.kids.is_empty() {
+                            "    "
+                        } else if t.open.contains(&nd.key) {
+                            "▾ "
+                        } else {
+                            "▸ "
+                        },
+                        nd.name
+                    ),
                     1 if can => sz(if sh { nd.s } else { nd.f }),
                     2 if self.picks.contains_key(&nd.key) => "직접 고름".into(),
-                    2 if !can && sh => "PNG 없음".into(),
                     2 if !t.whole(n) && t.part(n) => "일부 선택".into(),
                     _ => String::new(),
                 }
@@ -1044,7 +1831,13 @@ impl Ui {
             ID_GRP => {
                 let Some(g) = self.groups.get(i) else { return };
                 if di.item.mask.0 & LVIF_STATE.0 != 0 {
-                    let st = if !g.can() { 0 } else if self.group_on(g) { 2 } else { 1 };
+                    let st = if !g.can() {
+                        0
+                    } else if self.group_on(g) {
+                        2
+                    } else {
+                        1
+                    };
                     di.item.state = LIST_VIEW_ITEM_STATE_FLAGS((st as u32) << 12);
                     di.item.stateMask = LVIS_STATEIMAGEMASK;
                 }
@@ -1054,7 +1847,11 @@ impl Ui {
                     2 => g.fmt.clone(),
                     3 => format!("{}{}", nf(g.n), if g.codec == "work" { "개" } else { "장" }),
                     4 => sz(g.bytes),
-                    _ => g.how().into(),
+                    5 => g.how().into(),
+                    _ => g
+                        .guess()
+                        .map(|x| format!("약 {}", sz(x)))
+                        .unwrap_or_default(),
                 }
             }
             ID_ARCH => {
@@ -1062,35 +1859,68 @@ impl Ui {
                 let a = &self.st.archives[k];
                 match sub {
                     0 => a.name(),
-                    1 => if a.in_place() { "이 PC에 압축" } else { "외장 백업" }.into(),
+                    1 => if a.in_place() {
+                        "이 PC에 압축"
+                    } else {
+                        "외장 백업"
+                    }
+                    .into(),
                     2 => sz(a.size),
                     3 => sz(a.raw),
                     4 => a.state_text(self.busy_arch(&a.id)),
                     5 => a.created.clone(),
-                    _ => if a.in_place() { format!("{}\\{}", a.root, a.rel.replace('/', "\\")) } else { a.disks.join(", ") },
+                    _ => {
+                        if a.in_place() {
+                            format!("{}\\{}", a.root, a.rel.replace('/', "\\"))
+                        } else {
+                            a.disks.join(", ")
+                        }
+                    }
+                }
+            }
+            ID_VSCN => {
+                let Some(sc) = self.scenes.get(i) else { return };
+                match sub {
+                    0 => sc.name.replace('/', "\\"),
+                    1 => nf(sc.files),
+                    2 => sz(sc.raw),
+                    3 => sz(sc.size),
+                    _ => sc.where_text(),
                 }
             }
             ID_JOBS => {
                 let Some(&k) = self.jobs.get(i) else { return };
                 let j = &self.st.jobs[k];
-                let inp = self.st.archives.iter().find(|a| a.id == j.arch).map(|a| a.in_place()).unwrap_or(true);
+                let inp = self
+                    .st
+                    .archives
+                    .iter()
+                    .find(|a| a.id == j.arch)
+                    .map(|a| a.in_place())
+                    .unwrap_or(true);
                 match sub {
                     0 => format!("{}: {}", j.verb(inp), base(&j.title)),
                     1 => j.state_text(),
                     2 => format!("{:.0}%", j.pct().floor()),
-                    _ if j.live() && j.state == "running" && !j.paused => mins(self.eta.get(&j.id).and_then(|e| e.left)),
+                    _ if j.live() && j.state == "running" && !j.paused => {
+                        mins(self.eta.get(&j.id).and_then(|e| e.left))
+                    }
                     _ => String::new(),
                 }
             }
             ID_SCN => {
                 let Some(j) = self.cur_job() else { return };
                 let r = self.scene_rows(j);
-                r.get(i).map(|x| x[sub.min(2)].clone()).unwrap_or_default()
+                r.get(i).map(|x| x[sub.min(3)].clone()).unwrap_or_default()
             }
             _ => return,
         };
-        if di.item.mask.0 & LVIF_TEXT.0 != 0 && !di.item.pszText.is_null() && di.item.cchTextMax > 0 {
-            let w: Vec<u16> = text.encode_utf16().take(di.item.cchTextMax as usize - 1).collect();
+        if di.item.mask.0 & LVIF_TEXT.0 != 0 && !di.item.pszText.is_null() && di.item.cchTextMax > 0
+        {
+            let w: Vec<u16> = text
+                .encode_utf16()
+                .take(di.item.cchTextMax as usize - 1)
+                .collect();
             unsafe {
                 std::ptr::copy_nonoverlapping(w.as_ptr(), di.item.pszText.0, w.len());
                 *di.item.pszText.0.add(w.len()) = 0;
@@ -1136,7 +1966,17 @@ impl Ui {
                 }
                 Err(e) => self.log(&format!("파일 묶음을 읽지 못함 {rel}: {e}")),
             }
-            self.text(ID_PATH, &format!("{}  ›  {}", self.locs.get(self.loc).map(|l| l.name.clone()).unwrap_or_default(), rel.replace('/', "  ›  ")));
+            self.text(
+                ID_PATH,
+                &format!(
+                    "{}  ›  {}",
+                    self.locs
+                        .get(self.loc)
+                        .map(|l| l.name.clone())
+                        .unwrap_or_default(),
+                    rel.replace('/', "  ›  ")
+                ),
+            );
         }
         self.set_count(ID_GRP, self.groups.len());
     }
@@ -1145,7 +1985,12 @@ impl Ui {
     fn set_groups(&mut self, keys: &[String], on: bool) {
         let Some(n) = self.focus_node() else { return };
         if !self.picks.contains_key(&self.focus) {
-            let cur: HashSet<String> = self.groups.iter().filter(|g| g.can() && self.group_on(g)).map(|g| g.key.clone()).collect();
+            let cur: HashSet<String> = self
+                .groups
+                .iter()
+                .filter(|g| g.can() && self.group_on(g))
+                .map(|g| g.key.clone())
+                .collect();
             if self.tree.cov(n) && !self.tree.sel.contains(&self.focus) {
                 self.tree.tick(n); // 위 폴더에서 이 폴더만 떼어 낸다
             }
@@ -1159,7 +2004,12 @@ impl Ui {
                 p.remove(k);
             }
         }
-        let b: i64 = self.groups.iter().filter(|g| p.contains(&g.key)).map(|g| g.bytes).sum();
+        let b: i64 = self
+            .groups
+            .iter()
+            .filter(|g| p.contains(&g.key))
+            .map(|g| g.bytes)
+            .sum();
         self.pick_bytes.insert(self.focus.clone(), b);
         if p.is_empty() {
             self.picks.remove(&self.focus);
@@ -1171,7 +2021,9 @@ impl Ui {
     }
 
     fn group_click(&mut self, i: i32, on_box: bool) {
-        let Some(g) = self.groups.get(i.max(0) as usize).cloned() else { return };
+        let Some(g) = self.groups.get(i.max(0) as usize).cloned() else {
+            return;
+        };
         if !on_box || !g.can() {
             return;
         }
@@ -1185,10 +2037,20 @@ impl Ui {
         if ia.iItem < 0 {
             return;
         }
-        let Some(&(n, _)) = self.rows.get(ia.iItem as usize) else { return };
-        let mut ht = LVHITTESTINFO { pt: ia.ptAction, ..Default::default() };
+        let Some(&(n, _)) = self.rows.get(ia.iItem as usize) else {
+            return;
+        };
+        let mut ht = LVHITTESTINFO {
+            pt: ia.ptAction,
+            ..Default::default()
+        };
         unsafe {
-            SendMessageW(self.c[&ID_TREE], LVM_SUBITEMHITTEST, WPARAM(0), LPARAM(&mut ht as *mut _ as isize));
+            SendMessageW(
+                self.c[&ID_TREE],
+                LVM_SUBITEMHITTEST,
+                WPARAM(0),
+                LPARAM(&mut ht as *mut _ as isize),
+            );
         }
         let has = !self.tree.nodes[n].kids.is_empty();
         let can = self.tree.vis(n);
@@ -1225,18 +2087,35 @@ impl Ui {
                 if let Some(&(n, _)) = self.rows.get(i) {
                     let nd = &self.tree.nodes[n];
                     if !nd.kids.is_empty() {
-                        let mut r = RECT { left: LVIR_LABEL as i32, ..Default::default() };
+                        let mut r = RECT {
+                            left: LVIR_LABEL as i32,
+                            ..Default::default()
+                        };
                         unsafe {
-                            SendMessageW(self.c[&ID_TREE], LVM_GETITEMRECT, WPARAM(i), LPARAM(&mut r as *mut _ as isize));
+                            SendMessageW(
+                                self.c[&ID_TREE],
+                                LVM_GETITEMRECT,
+                                WPARAM(i),
+                                LPARAM(&mut r as *mut _ as isize),
+                            );
                             r.left += self.s(3);
                             r.right = r.left + self.s(14);
                             let dc = cd.nmcd.hdc;
                             let old = SelectObject(dc, self.glyph);
                             SetBkMode(dc, TRANSPARENT);
                             SetTextColor(dc, COLORREF(0x6A6662));
-                            let g: Vec<u16> = if self.tree.open.contains(&nd.key) { vec![0xE70D] } else { vec![0xE76C] };
+                            let g: Vec<u16> = if self.tree.open.contains(&nd.key) {
+                                vec![0xE70D]
+                            } else {
+                                vec![0xE76C]
+                            };
                             let mut g = g;
-                            DrawTextW(dc, &mut g, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                            DrawTextW(
+                                dc,
+                                &mut g,
+                                &mut r,
+                                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                            );
                             SelectObject(dc, old);
                         }
                     }
@@ -1248,16 +2127,28 @@ impl Ui {
     }
 
     fn on_arrow(&self, item: i32, x: i32) -> bool {
-        let mut r = RECT { left: LVIR_LABEL as i32, ..Default::default() };
+        let mut r = RECT {
+            left: LVIR_LABEL as i32,
+            ..Default::default()
+        };
         unsafe {
-            SendMessageW(self.c[&ID_TREE], LVM_GETITEMRECT, WPARAM(item as usize), LPARAM(&mut r as *mut _ as isize));
+            SendMessageW(
+                self.c[&ID_TREE],
+                LVM_GETITEMRECT,
+                WPARAM(item as usize),
+                LPARAM(&mut r as *mut _ as isize),
+            );
         }
         x >= r.left && x < r.left + self.s(18)
     }
 
     fn tree_key(&mut self, vk: u16) {
-        let Some(i) = self.sel_idx(ID_TREE) else { return };
-        let Some(&(n, _)) = self.rows.get(i) else { return };
+        let Some(i) = self.sel_idx(ID_TREE) else {
+            return;
+        };
+        let Some(&(n, _)) = self.rows.get(i) else {
+            return;
+        };
         let open = self.tree.open.contains(&self.tree.nodes[n].key);
         match VIRTUAL_KEY(vk) {
             VK_SPACE if self.tree.vis(n) => {
@@ -1284,9 +2175,17 @@ impl Ui {
         }
         let sh = self.shrink();
         // TIFF, TGA 를 골랐는데 확장 코덱이 없으면 받는다
-        let ext_keys: Vec<(String, String)> = self.picks.iter().flat_map(|(f, p)| p.iter().filter(|k| is_ext_key(k)).map(move |k| (f.clone(), k.clone()))).collect();
-        if sh && !ext_keys.is_empty() && !self.st.codec.ext {
-            let n = ext_keys.len();
+        let n: usize = pick
+            .iter()
+            .map(|&i| {
+                let nd = &self.tree.nodes[i];
+                match self.picks.get(&nd.key) {
+                    Some(p) => p.iter().filter(|k| is_ext_key(k)).count(),
+                    None => nd.x as usize,
+                }
+            })
+            .sum();
+        if sh && n > 0 && !self.st.codec.ext && self.st.codec.ask != "never" {
             let go = self.st.codec.ask == "auto" || self.ask_codec(n);
             match go {
                 true if !self.download_codec() => return,
@@ -1294,19 +2193,6 @@ impl Ui {
                 false => {
                     if self.codec_choice != 2 {
                         return; // 취소
-                    }
-                    for (f, k) in ext_keys {
-                        if let Some(p) = self.picks.get_mut(&f) {
-                            p.remove(&k);
-                        }
-                    }
-                    let empty: Vec<String> = self.picks.iter().filter(|(_, p)| p.is_empty()).map(|(f, _)| f.clone()).collect();
-                    for f in empty {
-                        self.picks.remove(&f);
-                        self.tree.sel.remove(&f);
-                    }
-                    if self.tree.picked().is_empty() {
-                        return;
                     }
                 }
             }
@@ -1330,14 +2216,28 @@ impl Ui {
             }
             return;
         }
-        let ms: Vec<Mount> = self.st.mounts.iter().filter(|m| m.bad.is_empty() && !m.pc).cloned().collect();
+        let ms: Vec<Mount> = self
+            .st
+            .mounts
+            .iter()
+            .filter(|m| m.bad.is_empty() && !m.pc)
+            .cloned()
+            .collect();
         if ms.is_empty() {
             msg(self.hwnd, "외장 디스크가 없습니다", "외장 디스크를 꽂은 뒤 다시 시작하세요.\n디스크 없이 이 PC에서 용량만 줄일 수도 있습니다.");
             return;
         }
-        let drive = if ms.len() == 1 { Some(ms[0].path.clone()) } else { self.pick_mount(&ms) };
+        let drive = if ms.len() == 1 {
+            Some(ms[0].path.clone())
+        } else {
+            self.pick_mount(&ms)
+        };
         let Some(drive) = drive else { return };
-        self.log(&format!("외장 백업 시작: {}개 폴더 → {}", items.len(), drive));
+        self.log(&format!(
+            "외장 백업 시작: {}개 폴더 → {}",
+            items.len(),
+            drive
+        ));
         if let Some(v) = self.call("backup", json!({"items": items, "drive": drive})) {
             self.after_start(v);
         }
@@ -1353,7 +2253,12 @@ impl Ui {
         self.groups_for.clear();
         self.show_page(2);
         // 이미 줄여 둔 것은 지우기만 남았다
-        if let Some(id) = v.get("ready").and_then(|r| r.as_array()).and_then(|r| r.first()).and_then(|x| x.as_str()) {
+        if let Some(id) = v
+            .get("ready")
+            .and_then(|r| r.as_array())
+            .and_then(|r| r.first())
+            .and_then(|x| x.as_str())
+        {
             self.approve_delete(id.to_string());
         }
     }
@@ -1363,43 +2268,92 @@ impl Ui {
             let m = CreatePopupMenu().ok()?;
             self.mounts_menu = ms.iter().map(|m| m.path.clone()).collect();
             for (i, x) in ms.iter().enumerate() {
-                let t = format!("{}  {}  (남은 공간 {})", if x.label.is_empty() { "새 디스크" } else { &x.label }, x.name, sz(x.free as i64));
+                let t = format!(
+                    "{}  {}  (남은 공간 {})",
+                    if x.label.is_empty() {
+                        "새 디스크"
+                    } else {
+                        &x.label
+                    },
+                    x.name,
+                    sz(x.free as i64)
+                );
                 let _ = AppendMenuW(m, MF_STRING, M_DISK0 + i, PCWSTR(wide(&t).as_ptr()));
             }
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
-            let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, 0, self.hwnd, None);
+            let r = TrackPopupMenu(
+                m,
+                TPM_RETURNCMD | TPM_NONOTIFY,
+                p.x,
+                p.y,
+                0,
+                self.hwnd,
+                None,
+            );
             let _ = DestroyMenu(m);
             let i = r.0 as usize;
-            (i >= M_DISK0).then(|| self.mounts_menu.get(i - M_DISK0).cloned()).flatten()
+            (i >= M_DISK0)
+                .then(|| self.mounts_menu.get(i - M_DISK0).cloned())
+                .flatten()
         }
     }
 
     /// 원본 PNG 지우기: 지울 목록을 받아, 사용자가 승인해야 지운다.
     fn approve_delete(&mut self, arch: String) {
-        let Some(p) = self.call("deletable", json!({"id": arch})) else { return };
+        let Some(p) = self.call("deletable", json!({"id": arch})) else {
+            return;
+        };
         let files = p.get("files").and_then(|x| x.as_i64()).unwrap_or(0);
         let bytes = p.get("bytes").and_then(|x| x.as_i64()).unwrap_or(0);
-        let token = p.get("token").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let token = p
+            .get("token")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         if files == 0 {
-            msg(self.hwnd, "SID Backup", "지울 수 있는 PNG가 없습니다.");
+            msg(self.hwnd, "SID Backup", "지울 수 있는 원본이 없습니다.");
             return;
         }
-        let size = self.st.archives.iter().find(|a| a.id == arch).map(|a| a.size).unwrap_or(0);
-        let sample: Vec<String> = p.get("sample").and_then(|x| x.as_array()).map(|a| a.iter().take(12).filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default();
+        let size = self
+            .st
+            .archives
+            .iter()
+            .find(|a| a.id == arch)
+            .map(|a| a.size)
+            .unwrap_or(0);
+        let sample: Vec<String> = p
+            .get("sample")
+            .and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .take(12)
+                    .filter_map(|s| s.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
         let title = wide("SID Backup");
-        let inst = wide("원본 PNG를 지울까요?");
+        let inst = wide("원본을 지울까요?");
         let content = wide(&format!(
-            "PNG {}장({})을 이 PC에서 지우고 {}를 되찾습니다.\n압축한 파일이 원본과 같은지 확인을 마쳤습니다.\n\n휴지통에 남지 않습니다. 압축한 폴더 탭에서 언제든 PNG로 되돌릴 수 있습니다.",
+            "원본 파일 {}개({})를 이 PC에서 지우고 {}를 되찾습니다.\n압축한 파일이 원본과 같은지 확인을 마쳤습니다.\n\n휴지통에 남지 않습니다. 압축한 폴더 탭에서 언제든 원래대로 되돌릴 수 있습니다.",
             nf(files),
             sz(bytes),
             sz((bytes - size).max(0))
         ));
-        let verify = wide(&format!("PNG {}장을 지우는 것을 승인합니다", nf(files)));
+        let verify = wide(&format!("파일 {}개를 지우는 것을 승인합니다", nf(files)));
         let more = wide(&format!("지울 파일 예:\n{}", sample.join("\n")));
         let b1 = wide(&format!("지우고 {} 되찾기", sz((bytes - size).max(0))));
         let b2 = wide("나중에");
-        let btns = [TASKDIALOG_BUTTON { nButtonID: 100, pszButtonText: PCWSTR(b1.as_ptr()) }, TASKDIALOG_BUTTON { nButtonID: 2, pszButtonText: PCWSTR(b2.as_ptr()) }];
+        let btns = [
+            TASKDIALOG_BUTTON {
+                nButtonID: 100,
+                pszButtonText: PCWSTR(b1.as_ptr()),
+            },
+            TASKDIALOG_BUTTON {
+                nButtonID: 2,
+                pszButtonText: PCWSTR(b2.as_ptr()),
+            },
+        ];
         let mut cfg = TASKDIALOGCONFIG {
             cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
             hwndParent: self.hwnd,
@@ -1421,10 +2375,10 @@ impl Ui {
             let _ = TaskDialogIndirect(&cfg, Some(&mut b), None, Some(&mut ok));
         }
         if b == 100 && ok.as_bool() {
-            self.log(&format!("원본 PNG 지우기 승인: {}장", files));
+            self.log(&format!("원본 지우기 승인: {}개", files));
             if let Some(r) = self.call("delete", json!({"id": arch, "token": token})) {
                 let n = r.get("files").and_then(|x| x.as_i64()).unwrap_or(0);
-                self.status_text(2, &format!("PNG {}장을 지웠습니다", nf(n)));
+                self.status_text(2, &format!("원본 {}개를 지웠습니다", nf(n)));
             }
         }
     }
@@ -1433,15 +2387,26 @@ impl Ui {
     fn ask_codec(&mut self, n: usize) -> bool {
         let title = wide("SID Backup");
         let inst = wide("확장 코덱이 필요합니다");
-        let content = wide(&format!("고른 파일 중 TIFF, TGA {}묶음은 기본 코덱으로 압축할 수 없습니다.\n확장 코덱(약 12MB)을 받으면 원본과 픽셀까지 같게 되돌릴 수 있게 압축합니다. 한 번 받으면 다시 받지 않습니다.\n\n되돌릴 때 픽셀은 같지만 파일 안의 부가 정보(색 프로파일 등)는 달라질 수 있습니다.", n));
+        let content = wide(&format!("고른 파일 중 TIFF, TGA {}개는 확장 코덱이 있어야 이미지 방식으로 더 작게 줄일 수 있습니다.\n확장 코덱(약 5MB)은 한 번 받으면 다시 받지 않습니다. 받지 않으면 일반 압축으로 줄입니다.\n\n이미지 방식으로 되돌리면 픽셀은 같지만 파일 안의 부가 정보(색 프로파일 등)는 달라질 수 있습니다.", n));
         let b1 = wide("내려받고 계속\n받은 뒤 바로 모두 압축합니다");
-        let b2 = wide("TIFF, TGA는 빼고 시작\nPNG만 지금 압축합니다");
+        let b2 = wide("받지 않고 시작\nTIFF, TGA는 일반 압축으로 줄입니다");
         let verify = wide("다음부터 묻지 않고 자동으로 받기");
-        let btns = [TASKDIALOG_BUTTON { nButtonID: 101, pszButtonText: PCWSTR(b1.as_ptr()) }, TASKDIALOG_BUTTON { nButtonID: 102, pszButtonText: PCWSTR(b2.as_ptr()) }];
+        let btns = [
+            TASKDIALOG_BUTTON {
+                nButtonID: 101,
+                pszButtonText: PCWSTR(b1.as_ptr()),
+            },
+            TASKDIALOG_BUTTON {
+                nButtonID: 102,
+                pszButtonText: PCWSTR(b2.as_ptr()),
+            },
+        ];
         let mut cfg = TASKDIALOGCONFIG {
             cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
             hwndParent: self.hwnd,
-            dwFlags: TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,
+            dwFlags: TDF_USE_COMMAND_LINKS
+                | TDF_ALLOW_DIALOG_CANCELLATION
+                | TDF_POSITION_RELATIVE_TO_WINDOW,
             dwCommonButtons: TDCBF_CANCEL_BUTTON,
             pszWindowTitle: PCWSTR(title.as_ptr()),
             pszMainInstruction: PCWSTR(inst.as_ptr()),
@@ -1502,9 +2467,17 @@ impl Ui {
             return true;
         }
         if c.busy {
-            msg(self.hwnd, "확장 코덱", "확장 코덱은 뒤에서 계속 받습니다. 다 받으면 TIFF, TGA를 고를 수 있습니다.");
+            msg(
+                self.hwnd,
+                "확장 코덱",
+                "확장 코덱은 뒤에서 계속 받습니다. 다 받으면 TIFF, TGA를 고를 수 있습니다.",
+            );
         } else if !c.err.is_empty() {
-            msg(self.hwnd, "확장 코덱", &format!("확장 코덱을 받지 못했습니다.\n{}", c.err));
+            msg(
+                self.hwnd,
+                "확장 코덱",
+                &format!("확장 코덱을 받지 못했습니다.\n{}", c.err),
+            );
         }
         false
     }
@@ -1521,10 +2494,36 @@ impl Ui {
         let r1 = wide("물어보기");
         let r2 = wide("묻지 않고 자동으로 받기");
         let r3 = wide("받지 않기 (TIFF, TGA는 고를 수 없음)");
-        let radios = [TASKDIALOG_BUTTON { nButtonID: 201, pszButtonText: PCWSTR(r1.as_ptr()) }, TASKDIALOG_BUTTON { nButtonID: 202, pszButtonText: PCWSTR(r2.as_ptr()) }, TASKDIALOG_BUTTON { nButtonID: 203, pszButtonText: PCWSTR(r3.as_ptr()) }];
-        let b1 = wide(if c.ext { "확장 코덱 지우기" } else { "지금 내려받기" });
+        let radios = [
+            TASKDIALOG_BUTTON {
+                nButtonID: 201,
+                pszButtonText: PCWSTR(r1.as_ptr()),
+            },
+            TASKDIALOG_BUTTON {
+                nButtonID: 202,
+                pszButtonText: PCWSTR(r2.as_ptr()),
+            },
+            TASKDIALOG_BUTTON {
+                nButtonID: 203,
+                pszButtonText: PCWSTR(r3.as_ptr()),
+            },
+        ];
+        let b1 = wide(if c.ext {
+            "확장 코덱 지우기"
+        } else {
+            "지금 내려받기"
+        });
         let b2 = wide("닫기");
-        let btns = [TASKDIALOG_BUTTON { nButtonID: 101, pszButtonText: PCWSTR(b1.as_ptr()) }, TASKDIALOG_BUTTON { nButtonID: 2, pszButtonText: PCWSTR(b2.as_ptr()) }];
+        let btns = [
+            TASKDIALOG_BUTTON {
+                nButtonID: 101,
+                pszButtonText: PCWSTR(b1.as_ptr()),
+            },
+            TASKDIALOG_BUTTON {
+                nButtonID: 2,
+                pszButtonText: PCWSTR(b2.as_ptr()),
+            },
+        ];
         let foot = wide("받은 코덱은 SID Backup 설정 폴더에만 저장됩니다.");
         let cfg = TASKDIALOGCONFIG {
             cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
@@ -1561,7 +2560,11 @@ impl Ui {
         }
         if b == 101 {
             if c.ext {
-                if ask(self.hwnd, "확장 코덱 지우기", "확장 코덱을 지울까요? 이미 압축한 TIFF, TGA를 되돌리려면 다시 받아야 합니다.") {
+                if ask(
+                    self.hwnd,
+                    "확장 코덱 지우기",
+                    "확장 코덱을 지울까요? 이미 압축한 TIFF, TGA를 되돌리려면 다시 받아야 합니다.",
+                ) {
                     self.call("codecdel", json!({}));
                 }
             } else {
@@ -1574,37 +2577,68 @@ impl Ui {
     }
 
     /// 이 PC에 압축한 폴더를 PNG 로 되돌린다
-    fn restore_in_place(&mut self) {
-        let Some(a) = self.sel_arch().cloned() else { return };
-        let Some(v) = self.call("scenes", json!({"id": a.id})) else { return };
-        let list: Vec<Value> = v.as_array().cloned().unwrap_or_default();
-        let ok: Vec<&Value> = list.iter().filter(|x| x.get("out").and_then(|o| o.as_i64()).unwrap_or(0) > 0 && !x.get("lost").and_then(|o| o.as_bool()).unwrap_or(false)).collect();
+    fn restore_in_place(&mut self, part: bool) {
+        let Some(a) = self.sel_arch().cloned() else {
+            return;
+        };
+        self.scenes_sig.clear();
+        self.load_scenes(Some(a.id.clone()));
+        let from = if part {
+            self.sel_scenes()
+        } else {
+            self.scenes.clone()
+        };
+        let ok: Vec<&Piece> = from.iter().filter(|s| s.back_ok()).collect();
         if ok.is_empty() {
-            msg(self.hwnd, "SID Backup", "되돌릴 PNG가 없습니다. 이미 모두 PC에 있습니다.");
+            msg(
+                self.hwnd,
+                "SID Backup",
+                "되돌릴 파일이 없습니다. 이미 모두 PC에 있습니다.",
+            );
             return;
         }
-        let raw: i64 = ok.iter().map(|x| x.get("raw").and_then(|o| o.as_i64()).unwrap_or(0)).sum();
+        let raw: i64 = ok.iter().map(|s| s.raw).sum();
+        let n: i64 = ok.iter().map(|s| s.out).sum();
         let t = format!(
-            "{}의 씬 {}개, PNG {}를 원래 이름과 위치로 되돌립니다.\n지금 이 PC 남은 공간: {}\n\n되돌린 뒤 압축한 파일은 지웁니다. 남겨 두려면 '아니요'를 누르세요.",
+            "{}{}의 파일 {}개({})를 원래 이름과 위치로 되돌립니다.\n지금 이 PC 남은 공간: {}\n\n되돌린 뒤 압축한 파일은 지웁니다. 남겨 두려면 '아니요'를 누르세요.",
             a.name(),
-            ok.len(),
+            if part { format!(" 중 고른 {}곳", ok.len()) } else { String::new() },
+            nf(n),
             sz(raw),
             sz(self.st.free as i64)
         );
-        let r = unsafe { MessageBoxW(self.hwnd, PCWSTR(wide(&t).as_ptr()), w!("PNG로 되돌리기"), MB_YESNOCANCEL | MB_ICONQUESTION) };
+        let r = unsafe {
+            MessageBoxW(
+                self.hwnd,
+                PCWSTR(wide(&t).as_ptr()),
+                if part {
+                    w!("일부만 되돌리기")
+                } else {
+                    w!("모두 되돌리기")
+                },
+                MB_YESNOCANCEL | MB_ICONQUESTION,
+            )
+        };
         if r == IDCANCEL {
             return;
         }
-        let picks: Vec<Value> = ok.iter().filter_map(|x| x.get("key").cloned()).collect();
+        let picks: Vec<Value> = ok.iter().map(|s| Value::String(s.key.clone())).collect();
         self.log(&format!("되돌리기: {} 씬 {}개", a.name(), picks.len()));
-        if self.call("restore", json!({"id": a.id, "what": "m", "picks": picks, "drop": r == IDYES})).is_some() {
+        if self
+            .call(
+                "restore",
+                json!({"id": a.id, "what": "m", "picks": picks, "drop": r == IDYES}),
+            )
+            .is_some()
+        {
             self.show_page(2);
         }
     }
 
     fn pick_folder(&self, title: &str) -> Option<String> {
         unsafe {
-            let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let d: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
             let _ = d.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
             let _ = d.SetTitle(PCWSTR(wide(title).as_ptr()));
             d.Show(self.hwnd).ok()?;
@@ -1695,7 +2729,8 @@ impl Ui {
                     self.refresh_tree();
                 }
             },
-            ID_BACK => self.restore_in_place(),
+            ID_BACK => self.restore_in_place(false),
+            ID_PART => self.restore_in_place(true),
             ID_DEL => {
                 if let Some(a) = self.sel_arch().map(|a| a.id.clone()) {
                     self.approve_delete(a);
@@ -1790,7 +2825,7 @@ impl Ui {
                     SetTimer(self.hwnd, 1, 4000, None);
                 }
             }
-            M_ABOUT => msg(self.hwnd, "SID Backup", &format!("SID Backup {}\n렌더 PNG를 원본 그대로 줄이고 백업합니다.\n\n로그: 파일 메뉴 > 로그 폴더 열기", self.st.version)),
+            M_ABOUT => msg(self.hwnd, "SID Backup", &format!("SID Backup {}\n고른 폴더를 원본 그대로 압축하고 백업합니다.\n\n로그: 파일 메뉴 > 로그 폴더 열기", self.st.version)),
             _ if (M_TAB0..M_TAB0 + 3).contains(&id) => self.show_page(id - M_TAB0),
             _ => {}
         }
@@ -1800,7 +2835,11 @@ impl Ui {
         let u = &self.st.upd;
         let t = match u.state.as_str() {
             "new" => {
-                if ask(self.hwnd, "업데이트", "새 버전이 있습니다. 지금 설치할까요?\n진행 중인 작업은 설치 뒤 이어집니다.") {
+                if ask(
+                    self.hwnd,
+                    "업데이트",
+                    "새 버전이 있습니다. 지금 설치할까요?\n진행 중인 작업은 설치 뒤 이어집니다.",
+                ) {
                     let _ = self.api.call("update", &json!({"action": "install"}));
                     "새 버전을 받는 중..."
                 } else {
@@ -1823,12 +2862,23 @@ impl Ui {
     }
 }
 
-extern "system" fn td_lock(h: HWND, n: TASKDIALOG_NOTIFICATIONS, wp: WPARAM, _lp: LPARAM, _d: isize) -> HRESULT {
+extern "system" fn td_lock(
+    h: HWND,
+    n: TASKDIALOG_NOTIFICATIONS,
+    wp: WPARAM,
+    _lp: LPARAM,
+    _d: isize,
+) -> HRESULT {
     unsafe {
         if n == TDN_CREATED {
             SendMessageW(h, TDM_ENABLE_BUTTON.0 as u32, WPARAM(100), LPARAM(0));
         } else if n == TDN_VERIFICATION_CLICKED {
-            SendMessageW(h, TDM_ENABLE_BUTTON.0 as u32, WPARAM(100), LPARAM(wp.0 as isize));
+            SendMessageW(
+                h,
+                TDM_ENABLE_BUTTON.0 as u32,
+                WPARAM(100),
+                LPARAM(wp.0 as isize),
+            );
         }
     }
     S_OK
@@ -1843,7 +2893,9 @@ fn ui_of(h: HWND) -> Option<&'static mut Ui> {
 
 extern "system" fn wndproc(hwnd: HWND, msg_: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
-        let Some(u) = ui_of(hwnd) else { return DefWindowProcW(hwnd, msg_, wp, lp) };
+        let Some(u) = ui_of(hwnd) else {
+            return DefWindowProcW(hwnd, msg_, wp, lp);
+        };
         match msg_ {
             WM_SIZE => {
                 u.layout();
@@ -1851,7 +2903,10 @@ extern "system" fn wndproc(hwnd: HWND, msg_: u32, wp: WPARAM, lp: LPARAM) -> LRE
             }
             WM_GETMINMAXINFO => {
                 let mi = &mut *(lp.0 as *mut MINMAXINFO);
-                mi.ptMinTrackSize = POINT { x: u.s(760), y: u.s(520) };
+                mi.ptMinTrackSize = POINT {
+                    x: u.s(760),
+                    y: u.s(520),
+                };
                 LRESULT(0)
             }
             WM_PAINT => {
@@ -1879,7 +2934,11 @@ extern "system" fn wndproc(hwnd: HWND, msg_: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 LRESULT(0)
             }
             WM_DEAD => {
-                msg(hwnd, "SID Backup", "SID Backup 엔진이 꺼졌습니다. 트레이에서 SID Backup을 다시 켜 주세요.");
+                msg(
+                    hwnd,
+                    "SID Backup",
+                    "SID Backup 엔진이 꺼졌습니다. 트레이에서 SID Backup을 다시 켜 주세요.",
+                );
                 let _ = DestroyWindow(hwnd);
                 LRESULT(0)
             }
@@ -1895,7 +2954,15 @@ extern "system" fn wndproc(hwnd: HWND, msg_: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 LRESULT(0)
             }
             WM_INITMENUPOPUP => {
-                let _ = CheckMenuItem(HMENU(wp.0 as *mut c_void), M_BOOT as u32, if u.st.cfg.boot { MF_CHECKED.0 } else { MF_UNCHECKED.0 });
+                let _ = CheckMenuItem(
+                    HMENU(wp.0 as *mut c_void),
+                    M_BOOT as u32,
+                    if u.st.cfg.boot {
+                        MF_CHECKED.0
+                    } else {
+                        MF_UNCHECKED.0
+                    },
+                );
                 LRESULT(0)
             }
             WM_COMMAND => {
@@ -1910,14 +2977,28 @@ extern "system" fn wndproc(hwnd: HWND, msg_: u32, wp: WPARAM, lp: LPARAM) -> LRE
                         let p = SendMessageW(u.tab, TCM_GETCURSEL, WPARAM(0), LPARAM(0)).0 as usize;
                         u.show_page(p.min(2));
                     }
-                    NM_CUSTOMDRAW if id == ID_TREE => return u.tree_draw(&mut *(lp.0 as *mut NMLVCUSTOMDRAW)),
+                    NM_CUSTOMDRAW if id == ID_TREE => {
+                        return u.tree_draw(&mut *(lp.0 as *mut NMLVCUSTOMDRAW))
+                    }
                     LVN_GETDISPINFOW => u.dispinfo(id, &mut *(lp.0 as *mut NMLVDISPINFOW)),
-                    NM_CLICK if id == ID_TREE => u.tree_click(&*(lp.0 as *const NMITEMACTIVATE), false),
-                    NM_DBLCLK if id == ID_TREE => u.tree_click(&*(lp.0 as *const NMITEMACTIVATE), true),
+                    NM_CLICK if id == ID_TREE => {
+                        u.tree_click(&*(lp.0 as *const NMITEMACTIVATE), false)
+                    }
+                    NM_DBLCLK if id == ID_TREE => {
+                        u.tree_click(&*(lp.0 as *const NMITEMACTIVATE), true)
+                    }
                     NM_CLICK if id == ID_GRP => {
                         let ia = &*(lp.0 as *const NMITEMACTIVATE);
-                        let mut ht = LVHITTESTINFO { pt: ia.ptAction, ..Default::default() };
-                        SendMessageW(u.c[&ID_GRP], LVM_SUBITEMHITTEST, WPARAM(0), LPARAM(&mut ht as *mut _ as isize));
+                        let mut ht = LVHITTESTINFO {
+                            pt: ia.ptAction,
+                            ..Default::default()
+                        };
+                        SendMessageW(
+                            u.c[&ID_GRP],
+                            LVM_SUBITEMHITTEST,
+                            WPARAM(0),
+                            LPARAM(&mut ht as *mut _ as isize),
+                        );
                         u.group_click(ia.iItem, ht.flags.0 & LVHT_ONITEMSTATEICON.0 != 0);
                     }
                     LVN_KEYDOWN if id == ID_GRP => {
@@ -1935,7 +3016,7 @@ extern "system" fn wndproc(hwnd: HWND, msg_: u32, wp: WPARAM, lp: LPARAM) -> LRE
                         let k = &*(lp.0 as *const NMLVKEYDOWN);
                         u.tree_key(k.wVKey);
                     }
-                    LVN_ITEMCHANGED if id == ID_ARCH => u.refresh_arch(),
+                    LVN_ITEMCHANGED if id == ID_ARCH || id == ID_VSCN => u.refresh_arch(),
                     LVN_ITEMCHANGED if id == ID_JOBS => {
                         let lv = &*(lp.0 as *const NMLISTVIEW);
                         if lv.uNewState & LVIS_SELECTED.0 != 0 && lv.iItem >= 0 {
@@ -1958,7 +3039,15 @@ extern "system" fn wndproc(hwnd: HWND, msg_: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     SendMessageW(h, WM_SETFONT, WPARAM(u.font.0 as usize), LPARAM(1));
                 }
                 let r = &*(lp.0 as *const RECT);
-                let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
                 LRESULT(0)
             }
             WM_DESTROY => {

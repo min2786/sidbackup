@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,12 +17,18 @@ import (
 func TestShrinkInPlace(t *testing.T) {
 	a, root, _ := setup(t)
 	fill(t, root)
-	a.cfg.Fmts = []string{"seq"} // 이 시험은 시퀀스만
 	const rel = "거래처 A/001_제품_260101"
 	at := func(s string) string { return filepath.Join(root, filepath.FromSlash(rel), filepath.FromSlash(s)) }
 	put(t, at("render/씬_0000-0029.mkv"), []byte("사용자가 만든 영상"), 1) // 이름이 겹쳐도 건드리면 안 된다
 	before := snapshot(t, root)
-	o := opt(func(o *Options) { o.Place = "c" })
+	var seqs []string // 이 시험은 PNG 시퀀스만 고른다
+	gs, _ := a.groupsOf(a.cfg.Root, rel)
+	for _, g := range gs {
+		if g.Codec == "base" && g.N > 1 {
+			seqs = append(seqs, g.Key)
+		}
+	}
+	o := opt(func(o *Options) { o.Place = "c"; o.Pick = seqs })
 	start := func() *Archive {
 		t.Helper()
 		j, ar, err := a.createShrink(a.cfg.Root, rel, o)
@@ -319,8 +328,8 @@ func TestShrinkPick(t *testing.T) {
 		if g.Name == "asd.png" || strings.HasPrefix(g.Name, "alpha_0000") {
 			keys = append(keys, g.Key)
 		}
-		if g.Fmt == "작업파일" && g.On {
-			t.Fatal("작업파일이 체크됨")
+		if g.Fmt == "작업파일" && (!g.On || g.Codec != "gen") {
+			t.Fatal("작업파일은 일반 압축으로 체크되어야 함")
 		}
 	}
 	if len(keys) != 2 {
@@ -405,9 +414,6 @@ func TestShrinkExt(t *testing.T) {
 		keys = append(keys, g.Key)
 	}
 	o := opt(func(o *Options) { o.Place = "c"; o.Pick = keys })
-	if _, _, err := a.createShrink(a.cfg.Root, pr, o); err == nil {
-		t.Fatal("확장 코덱 없이 시작함")
-	}
 	a.ffx = ff
 	before := pix()
 	if len(before) != 7 {
@@ -438,5 +444,74 @@ func TestShrinkExt(t *testing.T) {
 		if after[f] != s {
 			t.Fatal("픽셀이 다름", f)
 		}
+	}
+}
+
+// 폴더를 통째로 고르면 작업파일과 그 밖의 파일도 일반 압축하고, 되돌리면 한 글자도 다르지 않다.
+func TestShrinkAll(t *testing.T) {
+	a, root, _ := setup(t)
+	a.ffx = ""
+	fill(t, root)
+	const pr = "거래처 A/001_제품_260101"
+	dir := filepath.Join(root, filepath.FromSlash(pr))
+	big := bytes.Repeat([]byte("max scene data 0123456789 "), 40000)
+	put(t, filepath.Join(dir, "big.max"), big, 1)
+	put(t, filepath.Join(dir, "pass", "beauty_0001.exr"), big[:300000], 1)
+	put(t, filepath.Join(dir, "pass", "beauty_0002.exr"), big[:300001], 1)
+	put(t, filepath.Join(dir, "maps", "wood.tif"), big[:200000], 1)
+	put(t, filepath.Join(dir, "preview.mp4"), []byte("already compressed"), 1)
+	before := snapshot(t, root)
+	j, ar, err := a.createShrink(a.cfg.Root, pr, opt(func(o *Options) { o.Place = "c" }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait(t, a, j, "done")
+	got := map[string]string{}
+	for _, b := range ar.Bundles {
+		for _, e := range b.Files {
+			got[filepath.Base(e.Rel)] = e.Method
+		}
+	}
+	for _, n := range []string{"big.max", "beauty_0001.exr", "wood.tif"} {
+		if got[n] != "z" {
+			t.Fatal("일반 압축이 아님", n, got[n])
+		}
+	}
+	if _, ok := got["preview.mp4"]; ok {
+		t.Fatal("영상을 압축함")
+	}
+	if !exists(filepath.Join(dir, "big.max"+genExt)) {
+		t.Fatal(".sidz 가 없음")
+	}
+	d, _ := a.deletePlan(ar.ID)
+	if _, _, err := a.deleteFiles(ar.ID, d.Token); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(dir, "big.max")) {
+		t.Fatal("원본이 남음")
+	}
+	r := &Job{Type: "restore", Arch: ar.ID, drop: true}
+	a.mu.Lock()
+	a.addJob(r)
+	a.mu.Unlock()
+	wait(t, a, r, "done")
+	if len(r.Report) > 0 {
+		t.Fatal(r.Report)
+	}
+	same(t, before, snapshot(t, root))
+}
+
+func TestThumbBMP(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "a.png")
+	img := image.NewNRGBA(image.Rect(0, 0, 320, 80))
+	for i := range img.Pix {
+		img.Pix[i] = 0x80
+	}
+	f, _ := os.Create(p)
+	png.Encode(f, img)
+	f.Close()
+	b, err := thumbBMP(p, 160, 100)
+	if err != nil || len(b) != 54+480*100 || b[0] != 'B' {
+		t.Fatal(err, len(b))
 	}
 }

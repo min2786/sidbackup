@@ -154,3 +154,85 @@ func (a *App) projThumb(root, rel string) string {
 	os.WriteFile(p, keep, 0o644) // 이미지가 없으면 빈 파일로 남겨 다시 찾지 않는다
 	return p
 }
+
+// sceneThumb: 압축한 폴더 보기에서 쓸 씬별 작은 그림 (BMP, 160x100). 원본을 지우기 전에 만든다.
+func (a *App) sceneThumb(id, key string) string {
+	h := sha256.Sum256([]byte(key))
+	return filepath.Join(a.dir, "catalog", "thumbs", id+"-s"+hex.EncodeToString(h[:6])+".bmp")
+}
+
+func (a *App) sceneThumbs(ar *Archive) {
+	a.mu.Lock()
+	by, order := map[string][]*Entry{}, []string{}
+	for _, b := range ar.Bundles {
+		for _, e := range b.Files {
+			if !thumbable(e) || e.Deleted {
+				continue
+			}
+			k := sceneKey(e)
+			if by[k] == nil {
+				order = append(order, k)
+			}
+			by[k] = append(by[k], e)
+		}
+	}
+	a.mu.Unlock()
+	os.MkdirAll(filepath.Join(a.dir, "catalog", "thumbs"), 0o755)
+	for _, k := range order {
+		p := a.sceneThumb(ar.ID, k)
+		if exists(p) {
+			continue
+		}
+		l := by[k]
+		if b, err := thumbBMP(srcPath(ar, l[len(l)/2]), 160, 100); err == nil {
+			os.WriteFile(p, b, 0o644)
+		}
+	}
+}
+
+// thumbBMP: w x h 흰 바탕 가운데에 맞춘 24비트 BMP. 화면 쪽에서 따로 풀 필요가 없다.
+func thumbBMP(path string, w, h int) ([]byte, error) {
+	thumbMu.Lock()
+	defer thumbMu.Unlock()
+	img, err := readImage(path)
+	if err != nil {
+		return nil, err
+	}
+	b := img.Bounds()
+	tw, th := w, max(1, b.Dy()*w/b.Dx())
+	if th > h {
+		tw, th = max(1, b.Dx()*h/b.Dy()), h
+	}
+	ox, oy := (w-tw)/2, (h-th)/2
+	row := (w*3 + 3) &^ 3
+	out := make([]byte, 54+row*h)
+	le := func(o int, v uint32) {
+		out[o], out[o+1], out[o+2], out[o+3] = byte(v), byte(v>>8), byte(v>>16), byte(v>>24)
+	}
+	out[0], out[1] = 'B', 'M'
+	le(2, uint32(len(out)))
+	le(10, 54)
+	le(14, 40)
+	le(18, uint32(w))
+	le(22, uint32(h))
+	out[26], out[28] = 1, 24
+	le(34, uint32(row*h))
+	for i := 54; i < len(out); i++ {
+		out[i] = 0xff
+	}
+	for y := 0; y < th; y++ {
+		for x := 0; x < tw; x++ {
+			var r, g, bl uint32
+			for k := 0; k < 4; k++ {
+				sx := b.Min.X + min(b.Dx()-1, (4*x+1+2*(k&1))*b.Dx()/(4*tw))
+				sy := b.Min.Y + min(b.Dy()-1, (4*y+1+2*(k>>1))*b.Dy()/(4*th))
+				cr, cg, cb, ca := img.At(sx, sy).RGBA()
+				n := 0xffff - ca
+				r, g, bl = r+cr+n, g+cg+n, bl+cb+n
+			}
+			o := 54 + (h-1-(oy+y))*row + (ox+x)*3
+			out[o], out[o+1], out[o+2] = byte(bl/4>>8), byte(g/4>>8), byte(r/4>>8)
+		}
+	}
+	return out, nil
+}

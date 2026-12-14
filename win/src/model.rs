@@ -11,6 +11,7 @@ pub struct Scene {
     pub raw: i64,
     pub size: i64,
     pub state: String,
+    pub how: String,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -110,6 +111,8 @@ pub struct Dir {
     pub n: i64,
     pub f: i64,
     pub d: i64,
+    pub b: i64,
+    pub x: i64,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -137,7 +140,11 @@ impl Job {
         }
         if let Some(sc) = &self.scenes {
             if self.total > 0 {
-                let f = if self.frames > 0 { (self.frame as f64 / self.frames as f64).min(1.0) } else { 0.0 };
+                let f = if self.frames > 0 {
+                    (self.frame as f64 / self.frames as f64).min(1.0)
+                } else {
+                    0.0
+                };
                 let got: f64 = sc
                     .iter()
                     .map(|x| {
@@ -176,7 +183,9 @@ impl Job {
             "running" if self.auto => "렌더 중이라 잠시 멈춤".into(),
             "running" => "진행 중".into(),
             "waiting" => "기다리는 중".into(),
-            "done" if !self.report.is_empty() => format!("끝남, 확인할 파일 {}개", self.report.len()),
+            "done" if !self.report.is_empty() => {
+                format!("끝남, 확인할 파일 {}개", self.report.len())
+            }
             "done" => "끝남".into(),
             "canceled" => "중지함".into(),
             _ => "오류".into(),
@@ -195,11 +204,16 @@ impl Arch {
         if busy {
             "진행 중".into()
         } else if !self.done {
-            if self.in_place() { "줄이다 멈춤" } else { "백업하다 멈춤" }.into()
+            if self.in_place() {
+                "줄이다 멈춤"
+            } else {
+                "백업하다 멈춤"
+            }
+            .into()
         } else if self.deleted == 0 {
-            "원본 PNG가 PC에 있음 (지우면 공간을 되찾음)".into()
+            "원본이 PC에 있음 (지우면 공간을 되찾음)".into()
         } else if self.deleted < self.files {
-            format!("PNG {}장이 PC에 있음", nf(self.files - self.deleted))
+            format!("원본 {}개가 PC에 있음", nf(self.files - self.deleted))
         } else if self.in_place() {
             "압축한 상태".into()
         } else {
@@ -251,7 +265,11 @@ pub fn mins(m: Option<f64>) -> String {
         None => "재는 중".into(),
         Some(m) if m < 1.0 => "1분 안".into(),
         Some(m) if m < 60.0 => format!("약 {}분", m.round() as i64),
-        Some(m) => format!("약 {}시간 {}분", (m / 60.0).floor() as i64, (m % 60.0).round() as i64),
+        Some(m) => format!(
+            "약 {}시간 {}분",
+            (m / 60.0).floor() as i64,
+            (m % 60.0).round() as i64
+        ),
     }
 }
 
@@ -265,6 +283,7 @@ pub struct Node {
     pub f: i64,
     pub n: i64,
     pub d: i64,
+    pub x: i64,
     pub parent: Option<usize>,
     pub kids: Vec<usize>,
 }
@@ -295,8 +314,9 @@ impl Tree {
                 key: format!("{}|{}", loc.root, d.r),
                 rel: d.r.clone(),
                 name: base(&d.r),
-                s: d.s,
+                s: d.b,
                 f: d.f,
+                x: d.x,
                 n: d.n,
                 d: d.d,
                 parent,
@@ -333,7 +353,12 @@ impl Tree {
         }
     }
     fn vkids(&self, i: usize) -> Vec<usize> {
-        self.nodes[i].kids.iter().copied().filter(|&k| self.vis(k)).collect()
+        self.nodes[i]
+            .kids
+            .iter()
+            .copied()
+            .filter(|&k| self.vis(k))
+            .collect()
     }
     pub fn cov(&self, i: usize) -> bool {
         self.sel.contains(&self.nodes[i].key) || self.nodes[i].parent.is_some_and(|p| self.cov(p))
@@ -383,7 +408,9 @@ impl Tree {
         self.sel.insert(self.nodes[i].key.clone());
     }
     pub fn picked(&self) -> Vec<usize> {
-        (0..self.nodes.len()).filter(|&i| self.sel.contains(&self.nodes[i].key) && self.vis(i)).collect()
+        (0..self.nodes.len())
+            .filter(|&i| self.sel.contains(&self.nodes[i].key) && self.vis(i))
+            .collect()
     }
     /// 펼친 대로 늘어놓은 줄: (노드, 깊이)
     pub fn rows(&self) -> Vec<(usize, usize)> {
@@ -435,7 +462,11 @@ impl Eta {
             }
         }
         self.last = Some(now);
-        self.left = if p - self.p0 > 0.5 && self.act > 6.0 { Some((100.0 - p) * self.act / (p - self.p0) / 60.0) } else { None };
+        self.left = if p - self.p0 > 0.5 && self.act > 6.0 {
+            Some((100.0 - p) * self.act / (p - self.p0) / 60.0)
+        } else {
+            None
+        };
     }
 }
 
@@ -443,12 +474,27 @@ impl Eta {
 mod tests {
     use super::*;
     fn loc() -> Loc {
-        let d = |r: &str, s| Dir { r: r.into(), s, n: 1, f: s + 1, d: 0 };
-        Loc { root: "C:/w".into(), dirs: vec![d("a", 0), d("a/x", 5), d("a/y", 7), d("b", 3)], ..Default::default() }
+        let d = |r: &str, s| Dir {
+            r: r.into(),
+            s,
+            n: 1,
+            f: s + 1,
+            d: 0,
+            b: s,
+            x: 0,
+        };
+        Loc {
+            root: "C:/w".into(),
+            dirs: vec![d("a", 0), d("a/x", 5), d("a/y", 7), d("b", 3)],
+            ..Default::default()
+        }
     }
     #[test]
     fn tree() {
-        let mut t = Tree { shrink: true, ..Default::default() };
+        let mut t = Tree {
+            shrink: true,
+            ..Default::default()
+        };
         t.load(&loc());
         assert_eq!(t.top.len(), 2);
         let a = t.top[0];
@@ -510,23 +556,60 @@ pub struct CodecSt {
 impl Group {
     /// 고를 수 있는 묶음: 기본 코덱으로 줄일 수 있고 아직 줄이지 않은 것
     pub fn can(&self) -> bool {
-        (self.codec == "base" || self.codec == "ext" && self.ext_ok) && !self.done
+        self.codec != "keep" && self.codec != "pinned" && !self.done
+    }
+    /// 대략 예상 크기 (이미지만, 일반 압축은 끝나야 안다)
+    pub fn guess(&self) -> Option<i64> {
+        match self.codec.as_str() {
+            "base" => Some(self.bytes * 45 / 100),
+            "ext" if self.ext_have => Some(self.bytes / 2),
+            _ => None,
+        }
     }
     pub fn is_ext(&self) -> bool {
         self.codec == "ext"
     }
     pub fn how(&self) -> &'static str {
         match self.codec.as_str() {
-            "base" if self.done => "이미 압축함",
-            "base" => "기본 코덱",
-            "ext" if self.done => "이미 압축함",
-            "ext" if self.ext_have => "확장 코덱",
-            "ext" if self.ext_ok => "확장 코덱 필요 (자동으로 받음)",
-            "ext" => "확장 코덱 받지 않기로 설정됨",
-            "lossy" => "이미 손실 압축 형식",
-            "work" => "작업파일은 압축하지 않음",
+            _ if self.done => "이미 압축함",
+            "base" => "이미지 압축",
+            "ext" if self.ext_have => "이미지 압축 (확장 코덱)",
+            "ext" if self.ext_ok => "확장 코덱으로 이미지 압축",
+            "ext" => "일반 압축",
+            "gen" => "일반 압축",
             "pinned" => "건드리지 않음으로 설정됨",
-            _ => "아직 지원하지 않음",
+            _ => "줄지 않아 그대로 둠",
+        }
+    }
+}
+
+/// 압축한 폴더의 씬 하나 (엔진 scenes)
+#[derive(Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Piece {
+    pub key: String,
+    pub name: String,
+    pub files: i64,
+    pub raw: i64,
+    pub size: i64,
+    pub out: i64,
+    pub lost: bool,
+    pub thumb: String,
+}
+
+impl Piece {
+    pub fn back_ok(&self) -> bool {
+        self.out > 0 && !self.lost
+    }
+    pub fn where_text(&self) -> String {
+        if self.lost {
+            "압축 파일을 찾을 수 없음".into()
+        } else if self.out == 0 {
+            "원본도 PC에 있음".into()
+        } else if self.out < self.files {
+            format!("원본 {}개 지움", nf(self.out))
+        } else {
+            "압축만 있음".into()
         }
     }
 }
