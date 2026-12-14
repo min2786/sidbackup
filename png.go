@@ -26,6 +26,8 @@ type PngMeta struct {
 	W, H         int
 	Depth, Color int
 	Pre, Post    []byte
+	Ext          string `json:",omitempty"` // 확장 형식: tiff, targa (없으면 PNG)
+	Src          string `json:",omitempty"` // 확장 형식의 원래 픽셀 형식
 }
 
 func (m *PngMeta) channels() int {

@@ -226,7 +226,7 @@ func (a *App) handler(host string) http.Handler {
 			ms = []Mount{}
 		}
 		return map[string]any{"root": a.cfg.Root, "free": free, "total": total, "mounts": ms, "disks": disks, "jobs": append([]*Job{}, a.jobs...),
-			"archives": ar, "scanning": a.scanning, "scanErr": a.scanErr, "scan": a.scan, "scanN": a.scanN, "ffmpeg": a.ffmpeg != "", "version": version,
+			"archives": ar, "scanning": a.scanning, "scanErr": a.scanErr, "scan": a.scan, "scanN": a.scanN, "codec": a.codecView(), "ffmpeg": a.ffmpeg != "", "version": version,
 			"upd": a.upd, "hist": len(a.hist), "cfg": map[string]any{"auto": a.cfg.AutoUpdate, "notify": !a.cfg.NoNotify, "pause": !a.cfg.NoPause, "boot": a.cfg.Boot, "preset": a.cfg.Preset, "pcdir": a.cfg.PCDir, "fmts": defaultFmts(&a.cfg)}}, nil
 	})
 	api("root", func(q *req) (any, error) {
@@ -323,6 +323,31 @@ func (a *App) handler(host string) http.Handler {
 			}
 		}
 		a.cfg.Fmts = keep
+		return nil, a.saveCfg()
+	})
+	api("codecget", func(*req) (any, error) { return nil, a.getCodec() })
+	api("codecdel", func(*req) (any, error) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		for _, j := range a.jobs {
+			if j.active() {
+				return nil, errors.New("진행 중인 작업이 끝난 뒤에 지워 주세요")
+			}
+		}
+		if err := os.Remove(a.codecPath()); err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		a.ffx = a.findExt()
+		a.logf("확장 코덱을 지웠습니다")
+		return nil, nil
+	})
+	api("codecask", func(q *req) (any, error) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if q.Q != "ask" && q.Q != "auto" && q.Q != "never" {
+			return nil, errors.New("잘못된 요청입니다")
+		}
+		a.cfg.CodecAsk = q.Q
 		return nil, a.saveCfg()
 	})
 	api("dirs", func(*req) (any, error) {

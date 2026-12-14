@@ -51,8 +51,9 @@ type Config struct {
 	NoNotify   bool     `json:"noNotify,omitempty"`
 	NoPause    bool     `json:"noPause,omitempty"` // 렌더할 때 멈추지 않기
 	Boot       bool     `json:"boot,omitempty"`
-	Preset     *Options `json:"preset,omitempty"` // 저장해 둔 상세 설정
-	Fmts       []string `json:"fmts,omitempty"`   // 미리 체크할 형식: seq, one
+	Preset     *Options `json:"preset,omitempty"`   // 저장해 둔 상세 설정
+	Fmts       []string `json:"fmts,omitempty"`     // 미리 체크할 형식: seq, one
+	CodecAsk   string   `json:"codecAsk,omitempty"` // 확장 코덱이 필요할 때: ask, auto, never
 }
 
 type Entry struct {
@@ -134,6 +135,8 @@ type App struct {
 	scan     *ScanResult
 	scanning bool
 	scanMore bool
+	ffx      string // 확장 코덱
+	dl       codecState
 	scanErr  string
 	scanN    int                    // 검사할 때마다 늘어난다
 	more     map[string]*ScanResult // 직접 추가한 폴더
@@ -182,6 +185,7 @@ func writeJSON(path string, v any) error {
 func newApp(dir string) (*App, error) {
 	a := &App{dir: dir, archives: map[string]*Archive{}, queue: make(chan *Job, 1000), lastPoll: time.Now(), est: map[string]*Estimate{}, more: map[string]*ScanResult{}}
 	a.ffmpeg = findFFmpeg()
+	a.ffx = a.findExt()
 	b, err := os.ReadFile(filepath.Join(dir, "config.json"))
 	if err == nil {
 		// 설정이 깨졌을 때 빈 설정으로 덮어쓰지 않도록 멈춘다

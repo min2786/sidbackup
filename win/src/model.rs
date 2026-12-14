@@ -98,6 +98,7 @@ pub struct State {
     pub ffmpeg: bool,
     pub version: String,
     pub upd: Upd,
+    pub codec: CodecSt,
     pub cfg: Cfg,
 }
 
@@ -489,18 +490,39 @@ pub struct Group {
     pub codec: String,
     pub on: bool,
     pub done: bool,
+    #[serde(skip)]
+    pub ext_ok: bool, // 확장 코덱을 쓸 수 있음 (받지 않기로 하지 않음)
+    #[serde(skip)]
+    pub ext_have: bool,
+}
+
+#[derive(Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct CodecSt {
+    pub ext: bool,
+    pub busy: bool,
+    pub got: i64,
+    pub total: i64,
+    pub err: String,
+    pub ask: String,
 }
 
 impl Group {
     /// 고를 수 있는 묶음: 기본 코덱으로 줄일 수 있고 아직 줄이지 않은 것
     pub fn can(&self) -> bool {
-        self.codec == "base" && !self.done
+        (self.codec == "base" || self.codec == "ext" && self.ext_ok) && !self.done
+    }
+    pub fn is_ext(&self) -> bool {
+        self.codec == "ext"
     }
     pub fn how(&self) -> &'static str {
         match self.codec.as_str() {
             "base" if self.done => "이미 압축함",
             "base" => "기본 코덱",
-            "ext" => "확장 코덱 (다음 버전)",
+            "ext" if self.done => "이미 압축함",
+            "ext" if self.ext_have => "확장 코덱",
+            "ext" if self.ext_ok => "확장 코덱 필요 (자동으로 받음)",
+            "ext" => "확장 코덱 받지 않기로 설정됨",
             "lossy" => "이미 손실 압축 형식",
             "work" => "작업파일은 압축하지 않음",
             "pinned" => "건드리지 않음으로 설정됨",

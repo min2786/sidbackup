@@ -32,4 +32,5 @@ jobs:
           fi
           cp "got/SID-Backup-windows/SID Backup/SID Backup.exe" SID-Backup.exe
           gh release create "v$ver" "got/SID-Backup-Setup/SID-Backup-Setup-$ver.exe" SID-Backup.exe \
+            got/ffmpeg-ext/ffmpeg-ext.zip got/ffmpeg-ext/ffmpeg-ext.sha256 \
             --target "$GITHUB_SHA" --title "SID Backup $ver" --notes-file RELEASE.md

@@ -5,7 +5,8 @@
 # 필요: mingw-w64(posix), cmake, ninja, nasm, git, pkg-config
 set -eo pipefail
 OUT=${1:-$PWD/ffmpeg-min}
-W=${WORK:-/tmp/ffmin}
+EXT=${2:-}   # ext: TIFF, TGA 를 더한 확장 코덱
+W=${WORK:-/tmp/ffmin$EXT}
 P=$W/prefix
 H=x86_64-w64-mingw32
 CC=$H-gcc-posix
@@ -19,6 +20,7 @@ get https://github.com/google/highway highway 1.2.0
 get https://github.com/libjxl/libjxl libjxl v0.11.1
 get https://code.videolan.org/videolan/x264.git x264 stable || get https://github.com/mirror/x264 x264 stable
 get https://github.com/FFmpeg/FFmpeg ffmpeg release/7.1
+get https://github.com/madler/zlib zlib v1.3.1
 (cd libjxl && git submodule update -q --init --depth 1 third_party/skcms)
 
 cat > tc.cmake <<E
@@ -35,6 +37,7 @@ E
 cm() { cmake -S "$1" -B "b-$1" -G Ninja -DCMAKE_TOOLCHAIN_FILE=$W/tc.cmake -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX=$P -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF "${@:2}" >/dev/null
   cmake --build "b-$1" -j$J >/dev/null && cmake --install "b-$1" >/dev/null; }
+[ -f $P/lib/libz.a ] || { cm zlib -DZLIB_BUILD_EXAMPLES=OFF; for f in $P/lib/libzlibstatic.a $P/lib/libzlib.a; do [ -f $f ] && cp $f $P/lib/libz.a; done; true; }
 [ -f $P/lib/libbrotlienc.a ] || cm brotli -DBROTLI_DISABLE_TESTS=ON
 [ -f $P/lib/libhwy.a ] || cm highway -DHWY_ENABLE_TESTS=OFF -DHWY_ENABLE_EXAMPLES=OFF -DHWY_ENABLE_CONTRIB=OFF
 [ -f $P/lib/libjxl.a ] || cm libjxl -DJPEGXL_FORCE_SYSTEM_BROTLI=ON -DJPEGXL_FORCE_SYSTEM_HWY=ON \
@@ -48,17 +51,19 @@ if [ ! -f $P/lib/libx264.a ]; then
     --disable-lavf --disable-swscale --disable-ffms --disable-gpac --disable-lsmash
    make -s -j$J >/dev/null && make -s install >/dev/null)
 fi
+X= XE=
+if [ "$EXT" = ext ]; then X="--enable-zlib --extra-cflags=-I$P/include" XE=",tiff,targa"; fi
 export PKG_CONFIG_LIBDIR=$P/lib/pkgconfig PKG_CONFIG_PATH=$P/lib/pkgconfig
 cd ffmpeg
 [ -f config.h ] || ./configure --prefix=$P --target-os=mingw32 --arch=x86_64 --cross-prefix=$H- --cc=$CC --cxx=$CXX \
-  --pkg-config=pkg-config --pkg-config-flags=--static --extra-ldflags="-static" --extra-libs="-lstdc++ -lpthread" \
+  --pkg-config=pkg-config --pkg-config-flags=--static --extra-ldflags="-static -L$P/lib" --extra-libs="-lstdc++ -lpthread" \
   --enable-static --disable-shared --enable-gpl --enable-version3 --disable-autodetect --disable-everything \
   --disable-doc --disable-network --disable-debug --disable-ffplay --disable-ffprobe --enable-ffmpeg \
-  --enable-libx264 --enable-libjxl --enable-w32threads \
-  --enable-encoder=ffv1,libx264rgb,libjxl,rawvideo,png \
-  --enable-decoder=ffv1,h264,libjxl,rawvideo,png \
+  --enable-libx264 --enable-libjxl --enable-w32threads $X \
+  --enable-encoder=ffv1,libx264rgb,libjxl,rawvideo,png$XE \
+  --enable-decoder=ffv1,h264,libjxl,rawvideo,png$XE \
   --enable-muxer=matroska,image2,image2pipe,rawvideo \
-  --enable-demuxer=matroska,rawvideo,image2,image_png_pipe,image_jpegxl_pipe \
+  --enable-demuxer=matroska,rawvideo,image2,image_png_pipe,image_jpegxl_pipe,image_tiff_pipe \
   --enable-parser=h264,png,jpegxl --enable-protocol=file,pipe \
   --enable-filter=scale,format,null,buffer,buffersink,copy >/dev/null
 make -s -j$J >/dev/null

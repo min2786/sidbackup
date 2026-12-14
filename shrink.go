@@ -100,7 +100,14 @@ func (a *App) createShrink(root, rel string, opt *Options) (*Job, *Archive, erro
 	}
 	groups, names, covered := map[string][]*Entry{}, []string{}, false
 	todo := map[string]bool{}
-	want := pickable(files, opt.Pick, defaultFmts(&a.cfg))
+	want := pickable(files, opt.Pick, defaultFmts(&a.cfg), a.ffx != "")
+	if a.ffx == "" {
+		for _, k := range opt.Pick {
+			if isExt(k) || strings.Contains(k, "|.tif") || strings.Contains(k, "|.tga") {
+				return nil, nil, errors.New("TIFF, TGA를 줄이려면 확장 코덱이 필요합니다")
+			}
+		}
+	}
 	keys := groupKeys(files)
 	for _, f := range files {
 		if !want[f.Rel] || a.cfg.at(root).effective(relDir(f.Rel)).Pinned || inAny(f.Rel, below) {

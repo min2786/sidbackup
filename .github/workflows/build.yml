@@ -25,8 +25,30 @@ jobs:
         with:
           name: ffmpeg-min
           path: ffout/
+  ffmpeg-ext:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - id: c
+        uses: actions/cache@v4
+        with:
+          path: ffext
+          key: ffmpeg-ext-${{ hashFiles('tools/ffmpeg-min.sh') }}
+      - name: 확장 코덱 만들기 (기본 + TIFF, TGA)
+        if: steps.c.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q mingw-w64 nasm cmake ninja-build pkg-config >/dev/null
+          bash tools/ffmpeg-min.sh "$PWD/ffext" ext
+          cd ffext && zip -q ffmpeg-ext.zip ffmpeg.exe ffmpeg-LICENSE.txt && sha256sum ffmpeg-ext.zip > ffmpeg-ext.sha256 && ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-ext
+          path: |
+            ffext/ffmpeg-ext.zip
+            ffext/ffmpeg-ext.sha256
   windows:
-    needs: ffmpeg
+    needs: [ffmpeg, ffmpeg-ext]
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -59,8 +81,15 @@ jobs:
           cp target/release/SIDBackupUI.exe ../bin/
           cp target/release/SIDBackupUI.exe "../dist/SID Backup/"
           ls -l ../bin
-      - name: 시험
-        run: go test -v ./...
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-ext
+          path: ffext
+      - name: 시험 (확장 코덱 포함)
+        shell: bash
+        run: |
+          cd ffext && unzip -q ffmpeg-ext.zip && ./ffmpeg.exe -hide_banner -encoders | grep -E "tiff|targa" && cd ..
+          SIDBACKUP_FFX="$(pwd -W)/ffext/ffmpeg.exe" go test -v ./...
       - name: 빌드
         shell: bash
         run: |

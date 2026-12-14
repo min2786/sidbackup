@@ -896,7 +896,7 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 	}
 	var seqs, singles []cand
 	for _, e := range files {
-		if !strings.EqualFold(filepath.Ext(e.Rel), ".png") {
+		if !strings.EqualFold(filepath.Ext(e.Rel), ".png") && !isExt(e.Rel) {
 			continue
 		}
 		a.mu.Lock()
@@ -908,7 +908,7 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 		if md == "none" {
 			continue
 		}
-		m, err := readPNGHeader(srcPath(ar, e))
+		m, err := a.readImgHeader(srcPath(ar, e))
 		if err != nil {
 			continue
 		}
@@ -966,11 +966,11 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 			if err := a.gate(j); err != nil {
 				return nil, err
 			}
-			m, raw, err := readPNG(srcPath(ar, run[n].e))
+			m, raw, err := a.readImg(srcPath(ar, run[n].e))
 			if err != nil {
 				return nil, err
 			}
-			if m.W != run[0].m.W || m.H != run[0].m.H || m.Color != run[0].m.Color || m.Depth != run[0].m.Depth {
+			if m.W != run[0].m.W || m.H != run[0].m.H || m.Color != run[0].m.Color || m.Depth != run[0].m.Depth || m.Ext != run[0].m.Ext || m.Src != run[0].m.Src {
 				return nil, errPNGUnsupported
 			}
 			a.set(j, func() { j.Frame, j.Frames, j.Check = n+1, len(run), false })
@@ -1017,7 +1017,7 @@ func (a *App) compress(j *Job, ar *Archive, nb *Bundle, files []*Entry, tmp stri
 		if err := a.gate(j); err != nil {
 			return nil, err
 		}
-		m, raw, err := readPNG(srcPath(ar, c.e))
+		m, raw, err := a.readImg(srcPath(ar, c.e))
 		if err != nil {
 			continue
 		}
@@ -1370,10 +1370,13 @@ func (a *App) restoreBundle(j *Job, b *Bundle, es []*Entry, path, root string, f
 					}
 					finished[e] = true
 					m := &b.Metas[e.Meta]
-					err := placeFile(root, e, func(w io.Writer, _ string) error { return encodePNG(w, m, raw) }, func(p string) error {
+					err := placeFile(root, e, func(w io.Writer, _ string) error { return a.encodeImg(w, m, raw) }, func(p string) error {
 						gm, gr, err := readPNG(p)
-						if err != nil || sum(gr) != sha || string(gm.Pre) != string(m.Pre) || string(gm.Post) != string(m.Post) {
-							return errors.New("되살린 PNG가 원본과 다릅니다")
+						if m.Ext != "" {
+							gm, gr, err = a.readExt(p, m.Ext)
+						}
+						if err != nil || sum(gr) != sha || m.Ext == "" && (string(gm.Pre) != string(m.Pre) || string(gm.Post) != string(m.Post)) {
+							return errors.New("되살린 이미지가 원본과 다릅니다")
 						}
 						return nil
 					})

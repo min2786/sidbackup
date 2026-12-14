@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -348,4 +350,93 @@ func TestShrinkPick(t *testing.T) {
 	a.mu.Unlock()
 	wait(t, a, r, "done")
 	same(t, before, snapshot(t, root))
+}
+
+// 확장 코덱: TIFF 시퀀스와 TGA 를 줄이고 지운 뒤 되돌리면 픽셀이 같다.
+func TestShrinkExt(t *testing.T) {
+	ff := os.Getenv("SIDBACKUP_FFX") // 윈도우 시험: 확장 코덱
+	if ff == "" {
+		var err error
+		if ff, err = exec.LookPath("ffmpeg"); err != nil {
+			t.Skip("ffmpeg 없음")
+		}
+	}
+	a, root, _ := setup(t)
+	a.ffx = ""
+	const pr = "거래처 B/002_전시_260201"
+	dir := filepath.Join(root, filepath.FromSlash(pr))
+	conv := func(src, dst, pix string) {
+		t.Helper()
+		os.MkdirAll(filepath.Dir(dst), 0o755)
+		if o, err := exec.Command(ff, "-v", "error", "-y", "-i", src, "-pix_fmt", pix, dst).CombinedOutput(); err != nil {
+			t.Fatal(err, string(o))
+		}
+	}
+	tmp := t.TempDir()
+	for i := 0; i < 6; i++ {
+		p := filepath.Join(tmp, fmt.Sprintf("s%d.png", i))
+		mkPNG(t, p, 2, 16, 160, 90, i, nil)
+		conv(p, filepath.Join(dir, "pass", fmt.Sprintf("beauty_%04d.tif", i)), "rgb48le")
+	}
+	p := filepath.Join(tmp, "a.png")
+	mkPNG(t, p, 6, 8, 120, 80, 9, nil)
+	conv(p, filepath.Join(dir, "logo.tga"), "bgra")
+	pix := func() map[string]string {
+		out := map[string]string{}
+		filepath.Walk(dir, func(f string, st os.FileInfo, _ error) error {
+			if st != nil && !st.IsDir() && isExt(f) {
+				_, raw, err := a.readImg(f)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out[f] = sum(raw)
+			}
+			return nil
+		})
+		return out
+	}
+	// 확장 코덱이 없으면 고를 수 없다
+	gs, _ := a.groupsOf(a.cfg.Root, pr)
+	var keys []string
+	for _, g := range gs {
+		if g.Codec != "ext" {
+			t.Fatal("확장 형식이 아님", g)
+		}
+		keys = append(keys, g.Key)
+	}
+	o := opt(func(o *Options) { o.Place = "c"; o.Pick = keys })
+	if _, _, err := a.createShrink(a.cfg.Root, pr, o); err == nil {
+		t.Fatal("확장 코덱 없이 시작함")
+	}
+	a.ffx = ff
+	before := pix()
+	if len(before) != 7 {
+		t.Fatal(len(before))
+	}
+	j, ar, err := a.createShrink(a.cfg.Root, pr, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait(t, a, j, "done")
+	d, _ := a.deletePlan(ar.ID)
+	if d.Files != 7 {
+		t.Fatal("지울 것", d.Files, d.Keep)
+	}
+	if _, _, err := a.deleteFiles(ar.ID, d.Token); err != nil {
+		t.Fatal(err)
+	}
+	r := &Job{Type: "restore", Arch: ar.ID, drop: true}
+	a.mu.Lock()
+	a.addJob(r)
+	a.mu.Unlock()
+	wait(t, a, r, "done")
+	if len(r.Report) > 0 {
+		t.Fatal(r.Report)
+	}
+	after := pix()
+	for f, s := range before {
+		if after[f] != s {
+			t.Fatal("픽셀이 다름", f)
+		}
+	}
 }

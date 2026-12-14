@@ -67,6 +67,7 @@ const ID_ASK: usize = 28;
 const ID_FMTL: usize = 29;
 const M_FSEQ: usize = 240;
 const M_FONE: usize = 241;
+const M_CODEC: usize = 242;
 
 // 메뉴
 const M_ADD: usize = 200;
@@ -123,6 +124,7 @@ struct Ui {
     picks: HashMap<String, HashSet<String>>,
     pick_bytes: HashMap<String, i64>,
     fmts: HashSet<String>,
+    codec_choice: i32,
 }
 
 pub fn run() {
@@ -141,6 +143,7 @@ pub fn run() {
             return;
         }
     };
+    let _ = API.set(api.clone());
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -199,6 +202,7 @@ pub fn run() {
             groups_for: String::new(),
             picks: HashMap::new(),
             pick_bytes: HashMap::new(),
+            codec_choice: 0,
             fmts: ["seq", "one"].iter().map(|x| x.to_string()).collect(),
         });
         u.build();
@@ -274,6 +278,40 @@ fn poller(api: Api, hwnd: HWND, kick: Arc<AtomicBool>) {
             }
         }
     });
+}
+
+static API: std::sync::OnceLock<Api> = std::sync::OnceLock::new();
+
+/// 묶음 키가 TIFF, TGA 인가
+fn is_ext_key(k: &str) -> bool {
+    let l = k.to_lowercase();
+    [".tif", ".tiff", ".tga"].iter().any(|e| l.ends_with(e))
+}
+
+fn codec_state() -> CodecSt {
+    API.get()
+        .and_then(|a| a.call("state", &json!({})).ok())
+        .and_then(|v| serde_json::from_value(v.get("codec").cloned().unwrap_or(Value::Null)).ok())
+        .unwrap_or_default()
+}
+
+/// 받는 중 창: 0.5초마다 엔진에 묻고 끝나면 닫는다
+extern "system" fn td_download(h: HWND, n: TASKDIALOG_NOTIFICATIONS, _wp: WPARAM, _lp: LPARAM, _d: isize) -> HRESULT {
+    unsafe {
+        if n == TDN_CREATED {
+            SendMessageW(h, TDM_SET_PROGRESS_BAR_RANGE.0 as u32, WPARAM(0), LPARAM((1000 << 16) as isize));
+        } else if n == TDN_TIMER {
+            let c = codec_state();
+            let p = if c.total > 0 { c.got * 1000 / c.total } else { 0 };
+            SendMessageW(h, TDM_SET_PROGRESS_BAR_POS.0 as u32, WPARAM(p as usize), LPARAM(0));
+            let t = wide(&if c.total > 0 { format!("{} / {}", sz(c.got), sz(c.total)) } else { "연결하는 중...".into() });
+            SendMessageW(h, TDM_SET_ELEMENT_TEXT.0 as u32, WPARAM(TDE_CONTENT.0 as usize), LPARAM(t.as_ptr() as isize));
+            if !c.busy {
+                SendMessageW(h, TDM_CLICK_BUTTON.0 as u32, WPARAM(if c.ext { 1 } else { 2 }), LPARAM(0));
+            }
+        }
+    }
+    S_OK
 }
 
 fn msg(h: HWND, title: &str, text: &str) {
@@ -414,6 +452,7 @@ impl Ui {
             add(v, M_TAB0 + 2, "작업\tCtrl+3");
             let t = CreatePopupMenu().unwrap();
             add(t, M_WEB, "작업 이력 · 라벨 인쇄 · 상세 설정 (브라우저)");
+            add(t, M_CODEC, "확장 코덱 (TIFF, TGA)...");
             add(t, M_BOOT, "윈도우를 켤 때 함께 실행");
             let hp = CreatePopupMenu().unwrap();
             add(hp, M_UPD, "업데이트 확인");
@@ -461,7 +500,7 @@ impl Ui {
         self.ctl(Some(0), ID_FMTL, w!("STATIC"), "압축할 형식", WINDOW_STYLE(0), WINDOW_EX_STYLE(0));
         for (i, n) in ["PNG", "TIFF", "TGA", "EXR", "DPX"].iter().enumerate() {
             let h = self.ctl(Some(0), ID_CHIP + i, w!("BUTTON"), n, WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32), WINDOW_EX_STYLE(0));
-            if i > 0 {
+            if i > 2 {
                 unsafe {
                     let _ = EnableWindow(h, false);
                 }
@@ -788,15 +827,17 @@ impl Ui {
             unsafe {
                 let _ = InvalidateRect(self.c[&ID_GRP], None, false);
             }
-            let all: Vec<&Group> = self.groups.iter().filter(|g| g.can()).collect();
-            let on = all.iter().filter(|g| self.group_on(g)).count();
-            let st = if all.is_empty() || on == 0 { 0 } else if on == all.len() { 1 } else { 2 };
-            unsafe {
-                let h = self.c[&ID_CHIP];
-                let style = GetWindowLongW(h, GWL_STYLE);
-                SetWindowLongW(h, GWL_STYLE, (style & !0xF) | if st == 2 { BS_AUTO3STATE } else { BS_AUTOCHECKBOX } as i32);
-                SendMessageW(h, BM_SETCHECK, WPARAM(st), LPARAM(0));
-                let _ = EnableWindow(h, !all.is_empty());
+            for (i, f) in ["PNG", "TIFF", "TGA"].iter().enumerate() {
+                let all: Vec<&Group> = self.groups.iter().filter(|g| g.can() && g.fmt.contains(f)).collect();
+                let on = all.iter().filter(|g| self.group_on(g)).count();
+                let st = if all.is_empty() || on == 0 { 0 } else if on == all.len() { 1 } else { 2 };
+                unsafe {
+                    let h = self.c[&(ID_CHIP + i)];
+                    let style = GetWindowLongW(h, GWL_STYLE);
+                    SetWindowLongW(h, GWL_STYLE, (style & !0xF) | if st == 2 { BS_AUTO3STATE } else { BS_AUTOCHECKBOX } as i32);
+                    SendMessageW(h, BM_SETCHECK, WPARAM(st), LPARAM(0));
+                    let _ = EnableWindow(h, !all.is_empty());
+                }
             }
         }
         let l = self.locs.get(self.loc);
@@ -1085,7 +1126,14 @@ impl Ui {
                 unsafe { SetCursor(c) };
             }
             match self.api.call("groups", &json!({"root": root, "rel": rel})) {
-                Ok(v) => self.groups = serde_json::from_value(v).unwrap_or_default(),
+                Ok(v) => {
+                    self.groups = serde_json::from_value(v).unwrap_or_default();
+                    let (ok, have) = (self.st.codec.ask != "never", self.st.codec.ext);
+                    for g in &mut self.groups {
+                        g.ext_ok = ok;
+                        g.ext_have = have;
+                    }
+                }
                 Err(e) => self.log(&format!("파일 묶음을 읽지 못함 {rel}: {e}")),
             }
             self.text(ID_PATH, &format!("{}  ›  {}", self.locs.get(self.loc).map(|l| l.name.clone()).unwrap_or_default(), rel.replace('/', "  ›  ")));
@@ -1235,6 +1283,35 @@ impl Ui {
             return;
         }
         let sh = self.shrink();
+        // TIFF, TGA 를 골랐는데 확장 코덱이 없으면 받는다
+        let ext_keys: Vec<(String, String)> = self.picks.iter().flat_map(|(f, p)| p.iter().filter(|k| is_ext_key(k)).map(move |k| (f.clone(), k.clone()))).collect();
+        if sh && !ext_keys.is_empty() && !self.st.codec.ext {
+            let n = ext_keys.len();
+            let go = self.st.codec.ask == "auto" || self.ask_codec(n);
+            match go {
+                true if !self.download_codec() => return,
+                true => {}
+                false => {
+                    if self.codec_choice != 2 {
+                        return; // 취소
+                    }
+                    for (f, k) in ext_keys {
+                        if let Some(p) = self.picks.get_mut(&f) {
+                            p.remove(&k);
+                        }
+                    }
+                    let empty: Vec<String> = self.picks.iter().filter(|(_, p)| p.is_empty()).map(|(f, _)| f.clone()).collect();
+                    for f in empty {
+                        self.picks.remove(&f);
+                        self.tree.sel.remove(&f);
+                    }
+                    if self.tree.picked().is_empty() {
+                        return;
+                    }
+                }
+            }
+        }
+        let pick = self.tree.picked();
         let items: Vec<Value> = pick
             .iter()
             .map(|&i| {
@@ -1352,6 +1429,150 @@ impl Ui {
         }
     }
 
+    /// 확장 코덱이 필요할 때 묻기. 받기 → true, 빼고 시작(codec_choice 2) 또는 취소 → false
+    fn ask_codec(&mut self, n: usize) -> bool {
+        let title = wide("SID Backup");
+        let inst = wide("확장 코덱이 필요합니다");
+        let content = wide(&format!("고른 파일 중 TIFF, TGA {}묶음은 기본 코덱으로 압축할 수 없습니다.\n확장 코덱(약 12MB)을 받으면 원본과 픽셀까지 같게 되돌릴 수 있게 압축합니다. 한 번 받으면 다시 받지 않습니다.\n\n되돌릴 때 픽셀은 같지만 파일 안의 부가 정보(색 프로파일 등)는 달라질 수 있습니다.", n));
+        let b1 = wide("내려받고 계속\n받은 뒤 바로 모두 압축합니다");
+        let b2 = wide("TIFF, TGA는 빼고 시작\nPNG만 지금 압축합니다");
+        let verify = wide("다음부터 묻지 않고 자동으로 받기");
+        let btns = [TASKDIALOG_BUTTON { nButtonID: 101, pszButtonText: PCWSTR(b1.as_ptr()) }, TASKDIALOG_BUTTON { nButtonID: 102, pszButtonText: PCWSTR(b2.as_ptr()) }];
+        let mut cfg = TASKDIALOGCONFIG {
+            cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+            hwndParent: self.hwnd,
+            dwFlags: TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,
+            dwCommonButtons: TDCBF_CANCEL_BUTTON,
+            pszWindowTitle: PCWSTR(title.as_ptr()),
+            pszMainInstruction: PCWSTR(inst.as_ptr()),
+            pszContent: PCWSTR(content.as_ptr()),
+            pszVerificationText: PCWSTR(verify.as_ptr()),
+            cButtons: 2,
+            pButtons: btns.as_ptr(),
+            ..Default::default()
+        };
+        cfg.Anonymous1.pszMainIcon = TD_INFORMATION_ICON;
+        let (mut b, mut auto) = (0i32, BOOL(0));
+        unsafe {
+            let _ = TaskDialogIndirect(&cfg, Some(&mut b), None, Some(&mut auto));
+        }
+        if auto.as_bool() && b == 101 {
+            self.call("codecask", json!({"q": "auto"}));
+        }
+        self.codec_choice = match b {
+            101 => 1,
+            102 => 2,
+            _ => 0,
+        };
+        b == 101
+    }
+
+    /// 확장 코덱 받기 (진행 막대 창). 받았으면 true
+    fn download_codec(&mut self) -> bool {
+        self.log("확장 코덱 받기 시작");
+        if self.call("codecget", json!({})).is_none() {
+            return false;
+        }
+        let title = wide("SID Backup");
+        let inst = wide("확장 코덱을 받는 중입니다");
+        let content = wide("연결하는 중...");
+        let foot = wide("받은 뒤 파일이 손상되지 않았는지 확인합니다.");
+        let cfg = TASKDIALOGCONFIG {
+            cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+            hwndParent: self.hwnd,
+            dwFlags: TDF_SHOW_PROGRESS_BAR | TDF_CALLBACK_TIMER | TDF_POSITION_RELATIVE_TO_WINDOW,
+            dwCommonButtons: TDCBF_CANCEL_BUTTON,
+            pszWindowTitle: PCWSTR(title.as_ptr()),
+            pszMainInstruction: PCWSTR(inst.as_ptr()),
+            pszContent: PCWSTR(content.as_ptr()),
+            pszFooter: PCWSTR(foot.as_ptr()),
+            pfCallback: Some(td_download),
+            ..Default::default()
+        };
+        let mut b = 0i32;
+        unsafe {
+            let _ = TaskDialogIndirect(&cfg, Some(&mut b), None, None);
+        }
+        let c = codec_state();
+        self.st.codec = c.clone();
+        if c.ext {
+            for g in &mut self.groups {
+                g.ext_have = true;
+            }
+            return true;
+        }
+        if c.busy {
+            msg(self.hwnd, "확장 코덱", "확장 코덱은 뒤에서 계속 받습니다. 다 받으면 TIFF, TGA를 고를 수 있습니다.");
+        } else if !c.err.is_empty() {
+            msg(self.hwnd, "확장 코덱", &format!("확장 코덱을 받지 못했습니다.\n{}", c.err));
+        }
+        false
+    }
+
+    /// 도구 > 확장 코덱: 상태, 받기·지우기, 필요할 때 할 일
+    fn codec_settings(&mut self) {
+        let c = self.st.codec.clone();
+        let title = wide("SID Backup");
+        let inst = wide("확장 코덱 (TIFF, TGA)");
+        let content = wide(&format!(
+            "기본 코덱: 설치됨 (PNG, 무손실 H.264, FFV1, JPEG XL)\n확장 코덱: {}\n\n확장 코덱이 필요할 때 할 일:",
+            if c.ext { "설치됨 (TIFF, TGA)" } else if c.busy { "받는 중" } else { "설치 안 됨 (약 12MB)" }
+        ));
+        let r1 = wide("물어보기");
+        let r2 = wide("묻지 않고 자동으로 받기");
+        let r3 = wide("받지 않기 (TIFF, TGA는 고를 수 없음)");
+        let radios = [TASKDIALOG_BUTTON { nButtonID: 201, pszButtonText: PCWSTR(r1.as_ptr()) }, TASKDIALOG_BUTTON { nButtonID: 202, pszButtonText: PCWSTR(r2.as_ptr()) }, TASKDIALOG_BUTTON { nButtonID: 203, pszButtonText: PCWSTR(r3.as_ptr()) }];
+        let b1 = wide(if c.ext { "확장 코덱 지우기" } else { "지금 내려받기" });
+        let b2 = wide("닫기");
+        let btns = [TASKDIALOG_BUTTON { nButtonID: 101, pszButtonText: PCWSTR(b1.as_ptr()) }, TASKDIALOG_BUTTON { nButtonID: 2, pszButtonText: PCWSTR(b2.as_ptr()) }];
+        let foot = wide("받은 코덱은 SID Backup 설정 폴더에만 저장됩니다.");
+        let cfg = TASKDIALOGCONFIG {
+            cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+            hwndParent: self.hwnd,
+            dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,
+            pszWindowTitle: PCWSTR(title.as_ptr()),
+            pszMainInstruction: PCWSTR(inst.as_ptr()),
+            pszContent: PCWSTR(content.as_ptr()),
+            pszFooter: PCWSTR(foot.as_ptr()),
+            cRadioButtons: 3,
+            pRadioButtons: radios.as_ptr(),
+            nDefaultRadioButton: match c.ask.as_str() {
+                "auto" => 202,
+                "never" => 203,
+                _ => 201,
+            },
+            cButtons: 2,
+            pButtons: btns.as_ptr(),
+            nDefaultButton: 2,
+            ..Default::default()
+        };
+        let (mut b, mut r) = (0i32, 0i32);
+        unsafe {
+            let _ = TaskDialogIndirect(&cfg, Some(&mut b), Some(&mut r), None);
+        }
+        let q = match r {
+            202 => "auto",
+            203 => "never",
+            _ => "ask",
+        };
+        if q != c.ask && self.call("codecask", json!({"q": q})).is_some() {
+            self.st.codec.ask = q.into();
+            self.groups_for.clear();
+        }
+        if b == 101 {
+            if c.ext {
+                if ask(self.hwnd, "확장 코덱 지우기", "확장 코덱을 지울까요? 이미 압축한 TIFF, TGA를 되돌리려면 다시 받아야 합니다.") {
+                    self.call("codecdel", json!({}));
+                }
+            } else {
+                self.download_codec();
+            }
+            self.groups_for.clear();
+        }
+        self.load_groups(false);
+        self.refresh_tree();
+    }
+
     /// 이 PC에 압축한 폴더를 PNG 로 되돌린다
     fn restore_in_place(&mut self) {
         let Some(a) = self.sel_arch().cloned() else { return };
@@ -1442,18 +1663,20 @@ impl Ui {
                 self.call("scan", json!({}));
             }
             ID_START => self.start(),
-            ID_CHIP if code == BN_CLICKED => {
-                let all: Vec<String> = self.groups.iter().filter(|g| g.can()).map(|g| g.key.clone()).collect();
-                let on = self.groups.iter().filter(|g| g.can()).all(|g| self.group_on(g));
+            _ if (ID_CHIP..ID_CHIP + 3).contains(&id) && code == BN_CLICKED => {
+                let f = ["PNG", "TIFF", "TGA"][id - ID_CHIP];
+                let all: Vec<String> = self.groups.iter().filter(|g| g.can() && g.fmt.contains(f)).map(|g| g.key.clone()).collect();
+                let on = self.groups.iter().filter(|g| g.can() && g.fmt.contains(f)).all(|g| self.group_on(g));
                 self.set_groups(&all, !on);
             }
+            M_CODEC => self.codec_settings(),
             ID_FMTSET => unsafe {
                 let m = CreatePopupMenu().unwrap();
                 let f = |k: &str| if self.fmts.contains(k) { MF_CHECKED } else { MF_UNCHECKED };
                 let _ = AppendMenuW(m, MF_STRING | f("seq"), M_FSEQ, w!("PNG 시퀀스 미리 체크"));
                 let _ = AppendMenuW(m, MF_STRING | f("one"), M_FONE, w!("단일 PNG 미리 체크"));
                 let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
-                let _ = AppendMenuW(m, MF_STRING | MF_GRAYED, 0, w!("TIFF, TGA, DPX는 다음 버전에서 확장 코덱으로"));
+                let _ = AppendMenuW(m, MF_STRING | MF_GRAYED, 0, w!("TIFF, TGA는 목록에서 직접 고릅니다 (확장 코덱)"));
                 let mut r = RECT::default();
                 let _ = GetWindowRect(self.c[&ID_FMTSET], &mut r);
                 let x = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, r.left, r.bottom, 0, self.hwnd, None);

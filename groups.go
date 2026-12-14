@@ -13,7 +13,7 @@ import (
 // work 작업파일, none 아직 지원 안 함
 var fmtCodec = map[string]string{
 	".png": "base",
-	".tif": "ext", ".tiff": "ext", ".tga": "ext", ".dpx": "ext",
+	".tif": "ext", ".tiff": "ext", ".tga": "ext", ".dpx": "none",
 	".exr": "none", ".hdr": "none", ".bmp": "none",
 	".jpg": "lossy", ".jpeg": "lossy", ".webp": "lossy",
 }
@@ -143,7 +143,7 @@ func (a *App) groupsOf(root, rel string) ([]Group, error) {
 }
 
 // pickable: 고른 묶음 키가 있으면 그것만, 없으면 미리 체크할 형식(기본: PNG 시퀀스와 단일 PNG)을 줄인다.
-func pickable(files []*Entry, pick []string, pre map[string]bool) map[string]bool {
+func pickable(files []*Entry, pick []string, pre map[string]bool, ext bool) map[string]bool {
 	keys := groupKeys(files)
 	n := map[string]int{}
 	for _, f := range files {
@@ -155,7 +155,8 @@ func pickable(files []*Entry, pick []string, pre map[string]bool) map[string]boo
 	}
 	out := map[string]bool{}
 	for _, f := range files {
-		if fmtCodec[strings.ToLower(filepath.Ext(f.Rel))] != "base" || f.Kind == "cache" || f.Kind == "texture" && pick == nil {
+		c := fmtCodec[strings.ToLower(filepath.Ext(f.Rel))]
+		if !(c == "base" || c == "ext" && ext && pick != nil) || f.Kind == "cache" || f.Kind == "texture" && pick == nil {
 			continue
 		}
 		k := keys[f]
