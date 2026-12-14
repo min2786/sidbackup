@@ -20,7 +20,7 @@ jobs:
         if: steps.c.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q mingw-w64 nasm cmake ninja-build pkg-config >/dev/null
-          tools/ffmpeg-min.sh "$PWD/ffout"
+          bash tools/ffmpeg-min.sh "$PWD/ffout"
       - uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-min
