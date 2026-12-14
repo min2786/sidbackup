@@ -32,7 +32,7 @@ const CLASS: PCWSTR = w!("SIDBackupMain");
 const WM_STATE: u32 = WM_APP + 1;
 const WM_DEAD: u32 = WM_APP + 2;
 const WM_PLAN: u32 = WM_APP + 5;
-const LIME: COLORREF = COLORREF(0x3ADBC3); // #C3DB3A (BGR)
+const TOPLINE: COLORREF = COLORREF(0xE6E6E6); // 메뉴 아래 연한 회색 줄
 
 // 컨트롤
 const ID_TAB: usize = 10;
@@ -803,7 +803,7 @@ impl Ui {
         unsafe {
             SendMessageW(sum, WM_SETFONT, WPARAM(self.bold.0 as usize), LPARAM(1));
         }
-        let st = self.btn(0, ID_START, "용량 줄이기 시작");
+        let st = self.btn(0, ID_START, "압축 시작");
         unsafe {
             SendMessageW(
                 st,
@@ -1825,7 +1825,7 @@ impl Ui {
                         sz(x.raw),
                     ),
                     "run" => (
-                        format!("줄이는 중 {}/{}장", nf(j.frame), nf(f.max(x.files))),
+                        format!("압축 중 {}/{}장", nf(j.frame), nf(f.max(x.files))),
                         sz(x.raw),
                     ),
                     _ => ("기다리는 중".into(), sz(x.raw)),
@@ -2304,7 +2304,7 @@ impl Ui {
             })
             .collect();
         if sh {
-            self.log(&format!("용량 줄이기 시작: {}개 폴더", items.len()));
+            self.log(&format!("압축 시작: {}개 폴더", items.len()));
             if let Some(v) = self.call("backup", json!({"items": items, "drive": ""})) {
                 self.after_start(v);
             }
@@ -3010,7 +3010,7 @@ extern "system" fn wndproc(hwnd: HWND, msg_: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 let mut rc = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
                 rc.bottom = u.s(3);
-                let br = CreateSolidBrush(LIME);
+                let br = CreateSolidBrush(TOPLINE);
                 FillRect(dc, &rc, br);
                 let _ = DeleteObject(br);
                 let _ = EndPaint(hwnd, &ps);

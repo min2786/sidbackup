@@ -1,6 +1,6 @@
 [package]
 name = "sidbackup-ui"
-version = "0.7.1"
+version = "0.7.2"
 edition = "2021"
 description = "SID Backup 화면 (윈도우 기본 컨트롤)"
 

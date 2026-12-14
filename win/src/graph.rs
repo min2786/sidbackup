@@ -133,6 +133,12 @@ pub fn mini(dc: HDC, r: RECT, pct: f64, est: bool, font: HFONT, label: &str) {
     let h = ((r.bottom - r.top) / 3).max(6);
     let bw = ((r.right - r.left) * 55 / 100).min(110);
     let br = RECT { left: r.left + 6, top: r.top + (r.bottom - r.top - h) / 2, right: r.left + 6 + bw, bottom: r.top + (r.bottom - r.top - h) / 2 + h };
+    if pct <= 0.0 {
+        fill(dc, &br, 0xF0F0F0); // 아직 줄어든 것이 없으면 빈 막대
+        frame(dc, &br, C_LINE);
+        text(dc, RECT { left: br.right + 6, ..r }, label, font, 0x666666, DT_LEFT);
+        return;
+    }
     fill(dc, &br, C_AFTER);
     let lw = ((bw as f64) * pct.clamp(0.0, 1.0)).round() as i32;
     fill(dc, &RECT { left: br.right - lw, ..br }, if est { C_EST } else { C_DONE });

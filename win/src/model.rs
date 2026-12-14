@@ -212,7 +212,7 @@ impl Job {
     }
     pub fn verb(&self, in_place: bool) -> &'static str {
         match self.typ.as_str() {
-            "shrink" => "용량 줄이기",
+            "shrink" => "압축",
             "backup" => "외장 백업",
             "restore" if in_place => "되돌리기",
             "restore" => "복원",

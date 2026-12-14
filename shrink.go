@@ -267,7 +267,7 @@ func (a *App) runShrink(j *Job) error {
 				return err
 			}
 		}
-		a.running(j, s.Name+" 줄이는 중")
+		a.running(j, s.Name+" 압축 중")
 		a.set(j, func() { s.State, j.Frame, j.Frames, j.Check = "run", 0, 0, false })
 		if err := a.gate(j); err != nil {
 			return err
