@@ -441,7 +441,7 @@ impl Ui {
         unsafe {
             SendMessageW(self.c[&ID_WAY_S], BM_SETCHECK, WPARAM(1), LPARAM(0));
         }
-        let tr = self.list(0, ID_TREE, &[("폴더", 230, false), ("압축할 크기", 90, true), ("", 90, false)], true);
+        let tr = self.list(0, ID_TREE, &[("폴더", 230, false), ("압축할 크기", 90, true), ("", 100, false)], true);
         unsafe {
             // 탐색기와 같은 폴더 아이콘 (닫힘 / 열림)
             let mut fi = SHFILEINFOW::default();
@@ -1643,6 +1643,12 @@ extern "system" fn wndproc(hwnd: HWND, msg_: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 let _ = DeleteObject(br);
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
+            }
+            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+                // 글자·체크 상자 바탕을 창과 같은 흰색으로
+                let dc = HDC(wp.0 as *mut c_void);
+                SetBkColor(dc, COLORREF(0xFFFFFF));
+                LRESULT(GetStockObject(WHITE_BRUSH).0 as isize)
             }
             WM_STATE => {
                 let b = Box::from_raw(lp.0 as *mut Update);
