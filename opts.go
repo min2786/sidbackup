@@ -15,18 +15,19 @@ import (
 
 // Options: 상세 설정. 표준은 stdOptions 그대로.
 type Options struct {
-	Scope   string  `json:"scope"` // w: 작업파일은 남기기, a: 모두 백업하기
-	Seq     string  `json:"seq"`   // 일반 시퀀스. m: MKV, x: JPEG XL, o: 원본 그대로
-	Alp     string  `json:"alp"`   // 투명 시퀀스
-	Dep     string  `json:"dep"`   // 16비트 시퀀스
-	One     string  `json:"one"`   // 단일 이미지. x, o
-	Form    string  `json:"form"`  // z: ZIP, f: 폴더 그대로
-	Unit    string  `json:"unit"`  // s: 씬·폴더별, p: 프로젝트 하나
-	Place   string  `json:"place"` // d: 외장 디스크, c: 이 PC
-	Split   string  `json:"split"` // a: 자동, s: 크기 정하기, n: 나누지 않기
-	SplitGB float64 `json:"splitGB"`
-	Eff     string  `json:"eff"` // f: 빠르게, m: 최대
-	End     string  `json:"end"` // a: 삭제 승인 받기, k: PC에 남기기
+	Scope   string   `json:"scope"` // w: 작업파일은 남기기, a: 모두 백업하기
+	Seq     string   `json:"seq"`   // 일반 시퀀스. m: MKV, x: JPEG XL, o: 원본 그대로
+	Alp     string   `json:"alp"`   // 투명 시퀀스
+	Dep     string   `json:"dep"`   // 16비트 시퀀스
+	One     string   `json:"one"`   // 단일 이미지. x, o
+	Form    string   `json:"form"`  // z: ZIP, f: 폴더 그대로
+	Unit    string   `json:"unit"`  // s: 씬·폴더별, p: 프로젝트 하나
+	Place   string   `json:"place"` // d: 외장 디스크, c: 이 PC
+	Split   string   `json:"split"` // a: 자동, s: 크기 정하기, n: 나누지 않기
+	SplitGB float64  `json:"splitGB"`
+	Eff     string   `json:"eff"`            // f: 빠르게, m: 최대
+	End     string   `json:"end"`            // a: 삭제 승인 받기, k: PC에 남기기
+	Pick    []string `json:"pick,omitempty"` // 사용자가 고른 묶음 키. 없으면 미리 체크할 형식
 }
 
 func stdOptions() *Options {

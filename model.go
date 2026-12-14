@@ -52,6 +52,7 @@ type Config struct {
 	NoPause    bool     `json:"noPause,omitempty"` // 렌더할 때 멈추지 않기
 	Boot       bool     `json:"boot,omitempty"`
 	Preset     *Options `json:"preset,omitempty"` // 저장해 둔 상세 설정
+	Fmts       []string `json:"fmts,omitempty"`   // 미리 체크할 형식: seq, one
 }
 
 type Entry struct {

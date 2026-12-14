@@ -12,6 +12,7 @@ import (
 func TestShrinkInPlace(t *testing.T) {
 	a, root, _ := setup(t)
 	fill(t, root)
+	a.cfg.Fmts = []string{"seq"} // 이 시험은 시퀀스만
 	const rel = "거래처 A/001_제품_260101"
 	at := func(s string) string { return filepath.Join(root, filepath.FromSlash(rel), filepath.FromSlash(s)) }
 	put(t, at("render/씬_0000-0029.mkv"), []byte("사용자가 만든 영상"), 1) // 이름이 겹쳐도 건드리면 안 된다
@@ -299,4 +300,52 @@ func TestDirList(t *testing.T) {
 		a.mu.Unlock()
 		check()
 	}
+}
+
+// 묶음을 직접 고르면 그것만 줄이고, 단일 PNG 도 줄인 뒤 원본과 같게 돌아온다.
+func TestShrinkPick(t *testing.T) {
+	a, root, _ := setup(t)
+	fill(t, root)
+	const pr = "거래처 A/001_제품_260101"
+	gs, err := a.groupsOf(a.cfg.Root, pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, g := range gs {
+		t.Logf("%s | %s | %s | %d | %s | on=%v", g.Dir, g.Name, g.Fmt, g.N, g.Codec, g.On)
+		if g.Name == "asd.png" || strings.HasPrefix(g.Name, "alpha_0000") {
+			keys = append(keys, g.Key)
+		}
+		if g.Fmt == "작업파일" && g.On {
+			t.Fatal("작업파일이 체크됨")
+		}
+	}
+	if len(keys) != 2 {
+		t.Fatal("묶음을 못 찾음", keys)
+	}
+	before := snapshot(t, root)
+	o := opt(func(o *Options) { o.Place = "c"; o.Pick = keys })
+	j, ar, err := a.createShrink(a.cfg.Root, pr, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait(t, a, j, "done")
+	n := 0
+	for _, b := range ar.Bundles {
+		n += len(b.Files)
+	}
+	if n != 11 {
+		t.Fatal("고른 것만 줄여야 함", n)
+	}
+	d, _ := a.deletePlan(ar.ID)
+	if _, _, err := a.deleteFiles(ar.ID, d.Token); err != nil {
+		t.Fatal(err)
+	}
+	r := &Job{Type: "restore", Arch: ar.ID, drop: true}
+	a.mu.Lock()
+	a.addJob(r)
+	a.mu.Unlock()
+	wait(t, a, r, "done")
+	same(t, before, snapshot(t, root))
 }

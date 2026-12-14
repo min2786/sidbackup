@@ -99,7 +99,7 @@ jobs:
           $p = Start-Process $exe -PassThru; Start-Sleep 12
           if (-not (Test-Path "dist/SID Backup/SIDBackupUI.exe")) { throw "화면 프로그램을 꺼내지 못함" }
           $ws = New-Object -ComObject WScript.Shell; $null = $ws.AppActivate("SID Backup"); Start-Sleep 1
-          $ws.SendKeys("{TAB}{TAB}{TAB}{TAB}{TAB}{TAB}{RIGHT}{RIGHT}"); Start-Sleep 1
+          Start-Sleep 2
           Shot "1_folders"
           if ((Wins).Count -ne 1) { Get-Process | Where-Object MainWindowTitle | Format-Table Name,MainWindowTitle; throw "창이 하나가 아님" }
           if (Get-Process msedge -ErrorAction SilentlyContinue) { throw "Edge가 열림" }

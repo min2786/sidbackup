@@ -79,6 +79,7 @@ pub struct Upd {
 #[serde(default)]
 pub struct Cfg {
     pub boot: bool,
+    pub fmts: Option<HashMap<String, bool>>,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -473,5 +474,37 @@ mod tests {
     fn job() {
         let j: Job = serde_json::from_str(r#"{"id":"1","type":"shrink","state":"running","total":100,"scenes":[{"name":"a","raw":50,"state":"done"},{"name":"b","raw":50,"state":"run"}],"frame":5,"frames":10}"#).unwrap();
         assert!((j.pct() - 62.5).abs() < 0.01);
+    }
+}
+
+#[derive(Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Group {
+    pub key: String,
+    pub dir: String,
+    pub name: String,
+    pub fmt: String,
+    pub n: i64,
+    pub bytes: i64,
+    pub codec: String,
+    pub on: bool,
+    pub done: bool,
+}
+
+impl Group {
+    /// 고를 수 있는 묶음: 기본 코덱으로 줄일 수 있고 아직 줄이지 않은 것
+    pub fn can(&self) -> bool {
+        self.codec == "base" && !self.done
+    }
+    pub fn how(&self) -> &'static str {
+        match self.codec.as_str() {
+            "base" if self.done => "이미 압축함",
+            "base" => "기본 코덱",
+            "ext" => "확장 코덱 (다음 버전)",
+            "lossy" => "이미 손실 압축 형식",
+            "work" => "작업파일은 압축하지 않음",
+            "pinned" => "건드리지 않음으로 설정됨",
+            _ => "아직 지원하지 않음",
+        }
     }
 }

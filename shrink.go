@@ -100,15 +100,17 @@ func (a *App) createShrink(root, rel string, opt *Options) (*Job, *Archive, erro
 	}
 	groups, names, covered := map[string][]*Entry{}, []string{}, false
 	todo := map[string]bool{}
+	want := pickable(files, opt.Pick, defaultFmts(&a.cfg))
+	keys := groupKeys(files)
 	for _, f := range files {
-		if f.Kind != "render" || !strings.EqualFold(filepath.Ext(f.Rel), ".png") || a.cfg.at(root).effective(relDir(f.Rel)).Pinned || inAny(f.Rel, below) {
+		if !want[f.Rel] || a.cfg.at(root).effective(relDir(f.Rel)).Pinned || inAny(f.Rel, below) {
 			continue
 		}
 		if e := have[f.Rel]; e != nil && e.Size == f.Size && e.MTime == f.MTime {
 			covered = true
 			continue
 		}
-		k, _, _ := seqKey(f.Rel)
+		k := keys[f]
 		if groups[k] == nil {
 			names = append(names, k)
 		}
@@ -119,7 +121,7 @@ func (a *App) createShrink(root, rel string, opt *Options) (*Job, *Archive, erro
 		if covered {
 			return nil, ar, nil
 		}
-		return nil, nil, errors.New(rel + ": 줄일 PNG 시퀀스가 없습니다")
+		return nil, nil, errors.New(rel + ": 줄일 PNG가 없습니다")
 	}
 	if ar == nil {
 		ar = &Archive{ID: newID(), Title: rel, Root: root, Rel: rel, Mode: modeIn, Created: time.Now()}

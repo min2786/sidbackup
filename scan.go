@@ -204,7 +204,7 @@ func buildScan(root, sub string, cfg *Config, now time.Time) (*ScanResult, error
 				if f.Kind != "work" && f.Kind != "texture" {
 					s.free += f.Size
 				}
-				if f.Kind == "render" && strings.EqualFold(filepath.Ext(f.Rel), ".png") {
+				if (f.Kind == "render" || f.Kind == "image") && strings.EqualFold(filepath.Ext(f.Rel), ".png") {
 					s.seq += f.Size
 					s.num++
 				}

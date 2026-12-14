@@ -96,6 +96,7 @@ type req struct {
 	Drop     bool
 	Settings Settings
 	Prefs    map[string]bool
+	Fmts     []string
 }
 
 func (a *App) handler(host string) http.Handler {
@@ -226,7 +227,7 @@ func (a *App) handler(host string) http.Handler {
 		}
 		return map[string]any{"root": a.cfg.Root, "free": free, "total": total, "mounts": ms, "disks": disks, "jobs": append([]*Job{}, a.jobs...),
 			"archives": ar, "scanning": a.scanning, "scanErr": a.scanErr, "scan": a.scan, "scanN": a.scanN, "ffmpeg": a.ffmpeg != "", "version": version,
-			"upd": a.upd, "hist": len(a.hist), "cfg": map[string]any{"auto": a.cfg.AutoUpdate, "notify": !a.cfg.NoNotify, "pause": !a.cfg.NoPause, "boot": a.cfg.Boot, "preset": a.cfg.Preset, "pcdir": a.cfg.PCDir}}, nil
+			"upd": a.upd, "hist": len(a.hist), "cfg": map[string]any{"auto": a.cfg.AutoUpdate, "notify": !a.cfg.NoNotify, "pause": !a.cfg.NoPause, "boot": a.cfg.Boot, "preset": a.cfg.Preset, "pcdir": a.cfg.PCDir, "fmts": defaultFmts(&a.cfg)}}, nil
 	})
 	api("root", func(q *req) (any, error) {
 		a.mu.Lock()
@@ -304,6 +305,25 @@ func (a *App) handler(host string) http.Handler {
 	api("web", func(q *req) (any, error) {
 		openPath("http://" + host + "/#" + a.token)
 		return nil, nil
+	})
+	api("groups", func(q *req) (any, error) {
+		r, err := a.where(q.Root, q.Rel)
+		if err != nil {
+			return nil, err
+		}
+		return a.groupsOf(r, q.Rel)
+	})
+	api("fmts", func(q *req) (any, error) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		keep := []string{}
+		for _, f := range q.Fmts {
+			if f == "seq" || f == "one" {
+				keep = append(keep, f)
+			}
+		}
+		a.cfg.Fmts = keep
+		return nil, a.saveCfg()
 	})
 	api("dirs", func(*req) (any, error) {
 		a.mu.Lock()
